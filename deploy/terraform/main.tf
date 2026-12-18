@@ -260,6 +260,14 @@ resource "aws_s3_bucket_notification" "source" {
   depends_on = [aws_sqs_queue_policy.ingest]
 }
 
+# Earlier versions named this resource `logs` and had no count. Without this block, an upgrade
+# plans a destroy of the old address and a create of the new one on the same bucket, and the
+# destroy can run last and remove the notification the create just wrote.
+moved {
+  from = aws_s3_bucket_notification.logs
+  to   = aws_s3_bucket_notification.source[0]
+}
+
 # Existing bucket, source_events = "sns": the bucket's notifications go to a topic you own, and
 # that topic delivers the raw S3 notification to the queue. The bucket is not touched.
 resource "aws_sns_topic_subscription" "source" {

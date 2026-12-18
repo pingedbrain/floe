@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aws_sdk_s3::Client as S3;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
-use chrono::{Days, NaiveDate};
+use chrono::NaiveDate;
 use clap::Args;
 
 use crate::handler::skip_reason;
@@ -81,7 +81,7 @@ fn parse_day(s: &str) -> Result<NaiveDate, String> {
 pub struct Scan {
     pub accounts: u64,
     pub regions: u64,
-    pub day_prefixes: u64,
+    pub region_folders: u64,
     pub list_calls: u64,
     pub listed: u64,
     pub to_send: u64,
@@ -141,13 +141,47 @@ pub fn trail_roots_under(child: &str, inner: &[String]) -> Vec<String> {
     }
 }
 
-/// The per-day prefixes in `from..=to` under one region folder, in order.
-pub fn day_prefixes(region: &str, from: NaiveDate, to: NaiveDate) -> Vec<String> {
-    let span = to.signed_duration_since(from).num_days();
-    (0..=span)
-        .filter_map(|i| from.checked_add_days(Days::new(i as u64)))
-        .map(|d| format!("{region}{}/", d.format("%Y/%m/%d")))
-        .collect()
+/// Where a key sits relative to the `from..=to` range of its region folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Before,
+    InRange,
+    /// Keys sort by day, so every later key is also after the range: the listing can stop.
+    After,
+    /// Not under a `YYYY/MM/DD/` folder of this region.
+    NotADay,
+}
+
+/// The first key the listing must return: keys sort by day, so the walk starts after the folder
+/// of the day before `from`, which is the `from` folder's own prefix.
+pub fn list_start(region: &str, from: NaiveDate) -> String {
+    format!("{region}{}/", from.format("%Y/%m/%d"))
+}
+
+/// Compares the day folder of `key` (`<region>YYYY/MM/DD/...`) with `from..=to`, both inclusive.
+pub fn day_position(region: &str, key: &str, from: NaiveDate, to: NaiveDate) -> Position {
+    let Some(rest) = key.strip_prefix(region) else {
+        return Position::NotADay;
+    };
+    if rest.as_bytes().get(10) != Some(&b'/') {
+        return Position::NotADay;
+    }
+    let Ok(day) = NaiveDate::parse_from_str(&rest[..10].replace('/', "-"), "%Y-%m-%d") else {
+        return Position::NotADay;
+    };
+    if day < from {
+        Position::Before
+    } else if day > to {
+        Position::After
+    } else {
+        Position::InRange
+    }
+}
+
+/// True when the prefix is an account folder itself (it holds `CloudTrail/` directly), so the
+/// folders below it are regions, not accounts.
+pub fn prefix_is_account_folder(children: &[String]) -> bool {
+    children.iter().any(|c| c.ends_with("/CloudTrail/"))
 }
 
 /// Percent-encodes a key the way S3 notifications do (space as '+'), so `decode_key` gets the
@@ -219,6 +253,20 @@ impl Queue for SqsQueue {
     }
 }
 
+/// What a send actually did: accepted by the queue, or still rejected after the retries.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SendTotals {
+    pub sent: u64,
+    pub not_sent: u64,
+}
+
+impl SendTotals {
+    fn add(&mut self, other: SendTotals) {
+        self.sent += other.sent;
+        self.not_sent += other.not_sent;
+    }
+}
+
 /// Sends batches and retries what was not accepted.
 pub struct Sender<'a> {
     pub queue: &'a dyn Queue,
@@ -227,8 +275,10 @@ pub struct Sender<'a> {
 }
 
 impl Sender<'_> {
-    /// Sends `bodies` (at most `BATCH`). Returns how many are still not accepted after retries.
-    pub async fn send_batch(&self, bodies: Vec<String>) -> u64 {
+    /// Sends `bodies` (at most `BATCH`). Counts what the queue accepted and what is still
+    /// rejected after the retries; the two add up to `bodies.len()`.
+    pub async fn send_batch(&self, bodies: Vec<String>) -> SendTotals {
+        let total = bodies.len() as u64;
         let mut pending = bodies;
         for attempt in 0..=MAX_RETRIES {
             if pending.is_empty() {
@@ -251,7 +301,11 @@ impl Sender<'_> {
                 .map(|(_, body)| body)
                 .collect();
         }
-        pending.len() as u64
+        let not_sent = pending.len() as u64;
+        SendTotals {
+            sent: total - not_sent,
+            not_sent,
+        }
     }
 }
 
@@ -298,46 +352,86 @@ pub struct Item {
     pub archived: bool,
 }
 
-/// Every object under one day prefix. Bounded by one day of one account and region.
-async fn list_day(
-    s3: &S3,
-    bucket: &str,
-    day: &str,
-    scan: &mut Scan,
-) -> Result<Vec<Item>, BackfillError> {
-    let mut out = Vec::new();
-    let mut token: Option<String> = None;
-    loop {
-        let mut req = s3.list_objects_v2().bucket(bucket).prefix(day);
-        if let Some(t) = &token {
-            req = req.continuation_token(t);
+/// Walks one region folder in key order, from the `from` day to the `to` day, one page at a time.
+/// Keys sort by day, so the walk starts at `from` and stops at the first key past `to`.
+pub struct RegionPager<'a> {
+    bucket: &'a str,
+    region: String,
+    from: NaiveDate,
+    to: NaiveDate,
+    token: Option<String>,
+    done: bool,
+}
+
+impl<'a> RegionPager<'a> {
+    pub fn new(args: &'a BackfillArgs, region: String) -> Self {
+        Self {
+            bucket: &args.bucket,
+            region,
+            from: args.from,
+            to: args.to,
+            token: None,
+            done: false,
         }
+    }
+
+    /// The in-range objects of the next page, or None when the walk is over. A page can hold
+    /// no objects (only keys before `from`), so keep calling until None.
+    pub async fn next_page(
+        &mut self,
+        s3: &S3,
+        scan: &mut Scan,
+    ) -> Result<Option<Vec<Item>>, BackfillError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut req = s3
+            .list_objects_v2()
+            .bucket(self.bucket)
+            .prefix(&self.region);
+        req = match &self.token {
+            Some(t) => req.continuation_token(t),
+            None => req.start_after(list_start(&self.region, self.from)),
+        };
         let page = req
             .send()
             .await
             .map_err(|e| BackfillError::S3(e.to_string()))?;
         scan.list_calls += 1;
+        let mut items = Vec::new();
         for obj in page.contents() {
             let Some(key) = obj.key() else { continue };
-            let archived = obj
-                .storage_class()
-                .is_some_and(|c| matches!(c.as_str(), "GLACIER" | "DEEP_ARCHIVE"));
-            out.push(Item {
-                key: key.to_string(),
-                etag: obj.e_tag().unwrap_or_default().to_string(),
-                size: obj.size().unwrap_or(0).max(0) as u64,
-                archived,
-            });
+            match day_position(&self.region, key, self.from, self.to) {
+                Position::After => {
+                    self.done = true;
+                    break;
+                }
+                Position::InRange => {
+                    let archived = obj
+                        .storage_class()
+                        .is_some_and(|c| matches!(c.as_str(), "GLACIER" | "DEEP_ARCHIVE"));
+                    items.push(Item {
+                        key: key.to_string(),
+                        etag: obj.e_tag().unwrap_or_default().to_string(),
+                        size: obj.size().unwrap_or(0).max(0) as u64,
+                        archived,
+                    });
+                }
+                Position::Before | Position::NotADay => {}
+            }
         }
         match page.next_continuation_token() {
-            Some(t) => token = Some(t.to_string()),
-            None => return Ok(out),
+            Some(t) if !self.done => self.token = Some(t.to_string()),
+            _ => self.done = true,
         }
+        Ok(Some(items))
     }
 }
 
-/// Every CloudTrail day folder in range: account roots, then regions, then days. Lists only.
-pub async fn day_folders(
+/// Every region folder of every trail root under the prefix. Lists only the folders, not the
+/// objects. Fails when the prefix holds no CloudTrail folders, so a wrong --prefix is an error
+/// and not an empty run.
+pub async fn region_folders(
     s3: &S3,
     args: &BackfillArgs,
     scan: &mut Scan,
@@ -346,41 +440,58 @@ pub async fn day_folders(
     if !root.is_empty() && !root.ends_with('/') {
         root.push('/');
     }
+    let children = list_prefixes(s3, &args.bucket, &root, scan).await?;
+    if prefix_is_account_folder(&children) {
+        return Err(BackfillError::Usage(format!(
+            "--prefix {root} is an account folder (it holds CloudTrail/). Use the folder above it: \
+             the default --prefix AWSLogs/, or the folder that holds AWSLogs/."
+        )));
+    }
     let mut trail_roots = Vec::new();
-    for child in list_prefixes(s3, &args.bucket, &root, scan).await? {
+    for child in children {
         let inner = list_prefixes(s3, &args.bucket, &child, scan).await?;
         trail_roots.extend(trail_roots_under(&child, &inner));
     }
+    if trail_roots.is_empty() {
+        return Err(BackfillError::Usage(format!(
+            "no CloudTrail folders under s3://{}/{root}. --prefix is the folder that holds \
+             AWSLogs/ (default AWSLogs/): for example --prefix AWSLogs/, or --prefix logs/ when \
+             the trail writes to s3://{}/logs/AWSLogs/. Nothing was sent.",
+            args.bucket, args.bucket
+        )));
+    }
     scan.accounts = trail_roots.len() as u64;
-    let mut days = Vec::new();
+    let mut regions = Vec::new();
     for trail in &trail_roots {
         for region in list_prefixes(s3, &args.bucket, trail, scan).await? {
             scan.regions += 1;
-            days.extend(day_prefixes(&region, args.from, args.to));
+            regions.push(region);
         }
     }
-    scan.day_prefixes = days.len() as u64;
-    Ok(days)
+    scan.region_folders = regions.len() as u64;
+    Ok(regions)
 }
 
-/// Counts what would be sent, without sending. Lists every day folder once.
+/// Counts what would be sent, without sending. Lists each region folder once, page by page.
 pub async fn scan(s3: &S3, args: &BackfillArgs) -> Result<Scan, BackfillError> {
     let mut scan = Scan::default();
-    let days = day_folders(s3, args, &mut scan).await?;
-    for day in &days {
-        for item in list_day(s3, &args.bucket, day, &mut scan).await? {
-            scan.listed += 1;
-            match disposition(&item.key, item.archived) {
-                Disposition::Send => {
-                    scan.to_send += 1;
-                    scan.to_send_bytes += item.size;
-                }
-                Disposition::Skipped("digest") => scan.skipped_digest += 1,
-                Disposition::Skipped("insight") => scan.skipped_insight += 1,
-                Disposition::Skipped(_) => scan.skipped_other += 1,
-                Disposition::Archived => {
-                    scan.archived += 1;
-                    scan.archived_bytes += item.size;
+    for region in region_folders(s3, args, &mut scan).await? {
+        let mut pager = RegionPager::new(args, region);
+        while let Some(items) = pager.next_page(s3, &mut scan).await? {
+            for item in items {
+                scan.listed += 1;
+                match disposition(&item.key, item.archived) {
+                    Disposition::Send => {
+                        scan.to_send += 1;
+                        scan.to_send_bytes += item.size;
+                    }
+                    Disposition::Skipped("digest") => scan.skipped_digest += 1,
+                    Disposition::Skipped("insight") => scan.skipped_insight += 1,
+                    Disposition::Skipped(_) => scan.skipped_other += 1,
+                    Disposition::Archived => {
+                        scan.archived += 1;
+                        scan.archived_bytes += item.size;
+                    }
                 }
             }
         }
@@ -388,36 +499,40 @@ pub async fn scan(s3: &S3, args: &BackfillArgs) -> Result<Scan, BackfillError> {
     Ok(scan)
 }
 
-/// Lists again and sends one notification per object. Returns how many were not sent.
+/// Lists again and sends one notification per object, as the listing goes. Returns what the
+/// queue accepted and what was not sent. These are counted at send time, so a bucket that
+/// changed since `scan` still gives true numbers.
 pub async fn send_all(
     s3: &S3,
     args: &BackfillArgs,
     sender: &Sender<'_>,
-) -> Result<u64, BackfillError> {
+) -> Result<SendTotals, BackfillError> {
     let mut scan_state = Scan::default();
-    let days = day_folders(s3, args, &mut scan_state).await?;
-    let mut not_sent = 0;
+    let mut totals = SendTotals::default();
     let mut batch: Vec<String> = Vec::with_capacity(BATCH);
-    for day in &days {
-        for item in list_day(s3, &args.bucket, day, &mut scan_state).await? {
-            if disposition(&item.key, item.archived) != Disposition::Send {
-                continue;
-            }
-            batch.push(notification_body(
-                &args.bucket,
-                &item.key,
-                &item.etag,
-                item.size,
-            ));
-            if batch.len() == BATCH {
-                not_sent += sender.send_batch(std::mem::take(&mut batch)).await;
+    for region in region_folders(s3, args, &mut scan_state).await? {
+        let mut pager = RegionPager::new(args, region);
+        while let Some(items) = pager.next_page(s3, &mut scan_state).await? {
+            for item in items {
+                if disposition(&item.key, item.archived) != Disposition::Send {
+                    continue;
+                }
+                batch.push(notification_body(
+                    &args.bucket,
+                    &item.key,
+                    &item.etag,
+                    item.size,
+                ));
+                if batch.len() == BATCH {
+                    totals.add(sender.send_batch(std::mem::take(&mut batch)).await);
+                }
             }
         }
     }
     if !batch.is_empty() {
-        not_sent += sender.send_batch(batch).await;
+        totals.add(sender.send_batch(batch).await);
     }
-    Ok(not_sent)
+    Ok(totals)
 }
 
 /// Whether to go ahead after the report. Non-interactive without --yes is an error, not a no.
@@ -446,8 +561,8 @@ fn print_report(scan: &Scan, args: &BackfillArgs) {
         args.bucket, args.prefix, args.from, args.to
     );
     println!(
-        "accounts {}, regions {}, day folders {}, LIST calls {}",
-        scan.accounts, scan.regions, scan.day_prefixes, scan.list_calls
+        "accounts {}, regions {}, region folders {}, LIST calls {}",
+        scan.accounts, scan.regions, scan.region_folders, scan.list_calls
     );
     println!("objects listed: {}", scan.listed);
     println!(
@@ -510,15 +625,22 @@ pub async fn run(args: BackfillArgs, endpoint: Option<&str>) -> Result<(), Backf
         queue: &queue,
         backoff: Duration::from_millis(200),
     };
-    let not_sent = send_all(&s3, &args, &sender).await?;
+    let totals = send_all(&s3, &args, &sender).await?;
     println!(
-        "sent {} of {} notifications; not sent: {}",
-        found.to_send - not_sent,
-        found.to_send,
-        not_sent
+        "sent {} notifications; not sent: {}",
+        totals.sent, totals.not_sent
     );
-    if not_sent > 0 {
-        return Err(BackfillError::Incomplete { not_sent });
+    if totals.sent + totals.not_sent != found.to_send {
+        println!(
+            "note: the scan counted {} objects to send, the send saw {}; the bucket changed in between",
+            found.to_send,
+            totals.sent + totals.not_sent
+        );
+    }
+    if totals.not_sent > 0 {
+        return Err(BackfillError::Incomplete {
+            not_sent: totals.not_sent,
+        });
     }
     Ok(())
 }
@@ -534,27 +656,79 @@ mod tests {
     }
 
     #[test]
-    fn day_prefixes_are_inclusive_and_in_order() {
+    fn range_is_inclusive_at_both_ends() {
+        let r = "AWSLogs/1/CloudTrail/us-east-1/";
+        let (from, to) = (day("2026-12-30"), day("2027-01-01"));
+        let at = |d: &str| format!("{r}{d}/x.json.gz");
         assert_eq!(
-            day_prefixes(
-                "AWSLogs/1/CloudTrail/us-east-1/",
-                day("2026-12-30"),
-                day("2027-01-01")
-            ),
-            vec![
-                "AWSLogs/1/CloudTrail/us-east-1/2026/12/30/",
-                "AWSLogs/1/CloudTrail/us-east-1/2026/12/31/",
-                "AWSLogs/1/CloudTrail/us-east-1/2027/01/01/",
-            ]
+            day_position(r, &at("2026/12/29"), from, to),
+            Position::Before
+        );
+        assert_eq!(
+            day_position(r, &at("2026/12/30"), from, to),
+            Position::InRange
+        );
+        assert_eq!(
+            day_position(r, &at("2026/12/31"), from, to),
+            Position::InRange
+        );
+        assert_eq!(
+            day_position(r, &at("2027/01/01"), from, to),
+            Position::InRange
+        );
+        assert_eq!(
+            day_position(r, &at("2027/01/02"), from, to),
+            Position::After
         );
     }
 
     #[test]
-    fn single_day_range_is_one_prefix() {
+    fn single_day_range_holds_only_that_day() {
+        let r = "r/";
+        let d = day("2026-12-17");
         assert_eq!(
-            day_prefixes("r/", day("2026-12-17"), day("2026-12-17")),
-            vec!["r/2026/12/17/"]
+            day_position(r, "r/2026/12/16/a.json.gz", d, d),
+            Position::Before
         );
+        assert_eq!(
+            day_position(r, "r/2026/12/17/a.json.gz", d, d),
+            Position::InRange
+        );
+        assert_eq!(
+            day_position(r, "r/2026/12/18/a.json.gz", d, d),
+            Position::After
+        );
+    }
+
+    #[test]
+    fn listing_starts_just_before_the_from_day() {
+        assert_eq!(list_start("r/", day("2026-12-17")), "r/2026/12/17/");
+        // The first key of the from day sorts after the start, and the day before sorts before it.
+        assert!("r/2026/12/17/a.json.gz" > "r/2026/12/17/");
+        assert!("r/2026/12/16/z.json.gz" < "r/2026/12/17/");
+    }
+
+    #[test]
+    fn keys_that_are_not_day_folders_are_not_in_range() {
+        assert_eq!(
+            day_position("r/", "r/notes.txt", day("2026-12-01"), day("2026-12-31")),
+            Position::NotADay
+        );
+        assert_eq!(
+            day_position("r/", "r/2026/13/40/a", day("2026-12-01"), day("2026-12-31")),
+            Position::NotADay
+        );
+    }
+
+    #[test]
+    fn account_folder_as_prefix_is_recognised() {
+        let account = vec![
+            "AWSLogs/123456789012/CloudTrail/".to_string(),
+            "AWSLogs/123456789012/CloudTrail-Digest/".to_string(),
+        ];
+        assert!(prefix_is_account_folder(&account));
+        let org = vec!["AWSLogs/o-exampleorg/111111111111/".to_string()];
+        assert!(!prefix_is_account_folder(&org));
     }
 
     #[test]
@@ -736,7 +910,13 @@ mod tests {
             backoff: Duration::ZERO,
         };
         let bodies: Vec<String> = (0..3).map(|i| format!("m{i}")).collect();
-        assert_eq!(sender.send_batch(bodies).await, 0);
+        assert_eq!(
+            sender.send_batch(bodies).await,
+            SendTotals {
+                sent: 3,
+                not_sent: 0
+            }
+        );
         // Batch of 3, then the one rejected entry twice more: 3 + 1 + 1 bodies.
         assert_eq!(q.sent.lock().unwrap().len(), 5);
     }
@@ -753,7 +933,13 @@ mod tests {
         };
         let bodies: Vec<String> = (0..3).map(|i| format!("m{i}")).collect();
         // Index 0 is rejected on every attempt: first send plus 3 retries.
-        assert_eq!(sender.send_batch(bodies).await, 1);
+        assert_eq!(
+            sender.send_batch(bodies).await,
+            SendTotals {
+                sent: 2,
+                not_sent: 1
+            }
+        );
         assert_eq!(q.sent.lock().unwrap().len(), 3 + 3);
     }
 
@@ -764,6 +950,12 @@ mod tests {
             backoff: Duration::ZERO,
         };
         let bodies: Vec<String> = (0..4).map(|i| format!("m{i}")).collect();
-        assert_eq!(sender.send_batch(bodies).await, 4);
+        assert_eq!(
+            sender.send_batch(bodies).await,
+            SendTotals {
+                sent: 0,
+                not_sent: 4
+            }
+        );
     }
 }

@@ -136,10 +136,24 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
         dry_run: false,
     };
 
+    // A wrong prefix is an error that says what --prefix should be, not an empty run.
+    let account_prefix = BackfillArgs {
+        prefix: "AWSLogs/123456789012/".into(),
+        ..args.clone()
+    };
+    let err = backfill::scan(&s3, &account_prefix).await.unwrap_err();
+    assert!(err.to_string().contains("account folder"), "{err}");
+    let no_trail = BackfillArgs {
+        prefix: "nothing-here/".into(),
+        ..args.clone()
+    };
+    let err = backfill::scan(&s3, &no_trail).await.unwrap_err();
+    assert!(err.to_string().contains("no CloudTrail folders"), "{err}");
+
     let found = backfill::scan(&s3, &args).await.unwrap();
     assert_eq!(found.accounts, 2);
     assert_eq!(found.regions, 2);
-    assert_eq!(found.day_prefixes, 4, "2 trail regions x 2 days");
+    assert_eq!(found.region_folders, 2, "2 trail regions, each listed once");
     // Discovery lists only the CloudTrail/ folders, so the digest is never listed. The
     // out-of-range object is outside the day folders.
     assert_eq!(found.listed, 2);
@@ -151,7 +165,13 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
         queue: &queue,
         backoff: Duration::ZERO,
     };
-    assert_eq!(backfill::send_all(&s3, &args, &sender).await.unwrap(), 0);
+    assert_eq!(
+        backfill::send_all(&s3, &args, &sender)
+            .await
+            .unwrap()
+            .not_sent,
+        0
+    );
     let bodies = queue.0.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2);
 
@@ -179,7 +199,13 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     assert_eq!(total_records(&deps).await, Some("6".into()));
 
     // A re-run sends the same notifications; the ledger makes the ingest a no-op.
-    assert_eq!(backfill::send_all(&s3, &args, &sender).await.unwrap(), 0);
+    assert_eq!(
+        backfill::send_all(&s3, &args, &sender)
+            .await
+            .unwrap()
+            .not_sent,
+        0
+    );
     let again = queue.0.lock().unwrap().len();
     assert_eq!(again, 4);
     let all = queue.0.lock().unwrap().clone();
