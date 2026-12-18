@@ -1,0 +1,23 @@
+[package]
+name = "floe-cloudtrail"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Parse AWS CloudTrail log files (gzipped JSON) into Arrow record batches."
+license = "Apache-2.0"
+repository = "https://github.com/pingedbrain/floe"
+homepage = "https://github.com/pingedbrain/floe"
+documentation = "https://docs.rs/floe-cloudtrail"
+readme = "../../README.md"
+keywords = ["cloudtrail", "aws", "arrow", "parser", "logs"]
+categories = ["parser-implementations", "database"]
+
+[dependencies]
+arrow-array = { workspace = true }
+arrow-buffer = { workspace = true }
+arrow-schema = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,1395 @@
+{
+  "Records": [
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE6312:synthetic-ingest-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-ingest-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE01933701",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE9440",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T00:05:00Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "GetCallerIdentity",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.11",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": null,
+      "responseElements": null,
+      "requestID": "8819EE48CFD60499",
+      "eventID": "e04393e3-f782-bd8d-f8b9-6cc62cfec6d7",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE4919:synthetic-analyst-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-analyst-role/synthetic-analyst-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE54312013",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE4288",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-analyst-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-analyst-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T00:15:13Z",
+      "eventSource": "athena.amazonaws.com",
+      "eventName": "StartQueryExecution",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.12",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "queryString": "SELECT count(*) FROM floe_example.cloudtrail",
+        "workGroup": "primary",
+        "resultConfiguration": {
+          "outputLocation": "s3://synthetic-warehouse-123456789012/athena-results/"
+        }
+      },
+      "responseElements": {
+        "queryExecutionId": "96710e38-cf5d-c056-c433-f68c76ac9636"
+      },
+      "requestID": "A6441CCBA6C1B430",
+      "eventID": "719e58c0-e44a-e727-246f-176bb0737083",
+      "errorCode": "AccessDenied",
+      "errorMessage": "User is not authorized to perform athena:StartQueryExecution.",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE9535:synthetic-ingest-fn-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-fn/synthetic-ingest-fn-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE02461065",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE4599",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-fn",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-fn"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T00:25:26Z",
+      "eventSource": "logs.amazonaws.com",
+      "eventName": "CreateLogStream",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.13",
+      "userAgent": "aws-lambda-java/synthetic",
+      "requestParameters": {
+        "logGroupName": "/aws/lambda/synthetic-ingest",
+        "logStreamName": "2026/12/18/[$LATEST]0000000000000000000000000000000a"
+      },
+      "responseElements": null,
+      "requestID": "358F2804B1EA8EA7",
+      "eventID": "9accbe29-00b2-6b8e-76d4-6a53a05384a5",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE8487:synthetic-build-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-build-role/synthetic-build-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE46570135",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE7210",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-build-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-build-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T00:35:39Z",
+      "eventSource": "secretsmanager.amazonaws.com",
+      "eventName": "GetSecretValue",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.14",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "secretId": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+      },
+      "responseElements": null,
+      "requestID": "1731C2201932F5DA",
+      "eventID": "b6b7f659-d5c8-03ae-da46-2cd3a3d6ad17",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::SecretsManager::Secret",
+          "ARN": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE26892",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE46345543",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T00:45:52Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.15",
+      "userAgent": "aws-sdk-go/1.44.0 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "key": "AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+      },
+      "responseElements": null,
+      "requestID": "C026DC2142CAF82D",
+      "eventID": "c67e4ee2-4d85-c27e-3a06-fdbc68a03ce2",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-logs-123456789012-us-east-2/AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-logs-123456789012-us-east-2.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE9802:synthetic-export-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-export-role/synthetic-export-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE14995533",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE3376",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-export-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-export-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T00:56:05Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.16",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-private-123456789012",
+        "key": "exports/report.csv"
+      },
+      "responseElements": null,
+      "requestID": "33A9EED5394103E2",
+      "eventID": "9f83423e-f946-caa6-7425-0455a89643a6",
+      "errorCode": "AccessDenied",
+      "errorMessage": "Access Denied",
+      "readOnly": false,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-private-123456789012/exports/report.csv"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-private-123456789012.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE7439:synthetic-deploy-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-deploy-role/synthetic-deploy-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE29120224",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE8284",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-deploy-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-deploy-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T01:06:18Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.17",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+        "roleSessionName": "synthetic-session",
+        "durationSeconds": 3600
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE60693956",
+          "expiration": "2026-12-18T02:06:18Z"
+        },
+        "assumedRoleUser": {
+          "assumedRoleId": "AROAEXAMPLE4650:synthetic-session",
+          "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-session"
+        }
+      },
+      "requestID": "367EFCD2CC4158B3",
+      "eventID": "924946ee-60ed-96d3-a7a7-dc068e025502",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE36053",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE05374886",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T01:16:31Z",
+      "eventSource": "signin.amazonaws.com",
+      "eventName": "ConsoleLogin",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.18",
+      "userAgent": "Mozilla/5.0 synthetic",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "requestID": "E92C0AF4C5E4B88F",
+      "eventID": "02cdf3e3-db87-d0f0-df52-ca40ad5a193b",
+      "additionalEventData": {
+        "MFAUsed": "No",
+        "LoginTo": "https://console.aws.amazon.com/console/home"
+      },
+      "readOnly": false,
+      "eventType": "AwsConsoleSignIn",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE44493",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE62930487",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T01:26:44Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "ListBuckets",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.19",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "responseElements": null,
+      "eventID": "65928f57-cee1-65b9-d4a9-d5a6552a086c",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE2825:synthetic-reader-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-reader-role/synthetic-reader-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE26540656",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE5225",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-reader-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-reader-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T01:36:57Z",
+      "eventSource": "kms.amazonaws.com",
+      "eventName": "Decrypt",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.20",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "keyId": "arn:aws:kms:us-east-2:123456789012:key/00000000-0000-4000-8000-00000000000a"
+      },
+      "responseElements": null,
+      "requestID": "FF0299C0C149028A",
+      "eventID": "b159c97c-5c8a-a725-589c-3f7de03eb40a",
+      "readOnly": true,
+      "resources": [],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE21778",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE27681377",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T01:47:10Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutBucketPolicy",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.21",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "bucketPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowReadingPrefix000\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-000/*\"]}, {\"Sid\": \"AllowReadingPrefix001\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-001/*\"]}, {\"Sid\": \"AllowReadingPrefix002\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-002/*\"]}, {\"Sid\": \"AllowReadingPrefix003\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-003/*\"]}, {\"Sid\": \"AllowReadingPrefix004\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-004/*\"]}, {\"Sid\": \"AllowReadingPrefix005\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-005/*\"]}, {\"Sid\": \"AllowReadingPrefix006\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-006/*\"]}, {\"Sid\": \"AllowReadingPrefix007\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-007/*\"]}, {\"Sid\": \"AllowReadingPrefix008\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-008/*\"]}, {\"Sid\": \"AllowReadingPrefix009\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-009/*\"]}, {\"Sid\": \"AllowReadingPrefix010\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-010/*\"]}, {\"Sid\": \"AllowReadingPrefix011\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-011/*\"]}, {\"Sid\": \"AllowReadingPrefix012\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-012/*\"]}, {\"Sid\": \"AllowReadingPrefix013\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-013/*\"]}, {\"Sid\": \"AllowReadingPrefix014\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-014/*\"]}, {\"Sid\": \"AllowReadingPrefix015\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-015/*\"]}, {\"Sid\": \"AllowReadingPrefix016\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-016/*\"]}, {\"Sid\": \"AllowReadingPrefix017\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-017/*\"]}, {\"Sid\": \"AllowReadingPrefix018\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-018/*\"]}, {\"Sid\": \"AllowReadingPrefix019\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-019/*\"]}, {\"Sid\": \"AllowReadingPrefix020\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-020/*\"]}, {\"Sid\": \"AllowReadingPrefix021\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-021/*\"]}, {\"Sid\": \"AllowReadingPrefix022\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-022/*\"]}, {\"Sid\": \"AllowReadingPrefix023\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-023/*\"]}, {\"Sid\": \"AllowReadingPrefix024\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-024/*\"]}, {\"Sid\": \"AllowReadingPrefix025\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-025/*\"]}, {\"Sid\": \"AllowReadingPrefix026\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-026/*\"]}, {\"Sid\": \"AllowReadingPrefix027\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-027/*\"]}, {\"Sid\": \"AllowReadingPrefix028\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-028/*\"]}, {\"Sid\": \"AllowReadingPrefix029\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-029/*\"]}, {\"Sid\": \"AllowReadingPrefix030\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-030/*\"]}, {\"Sid\": \"AllowReadingPrefix031\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-031/*\"]}, {\"Sid\": \"AllowReadingPrefix032\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-032/*\"]}, {\"Sid\": \"AllowReadingPrefix033\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-033/*\"]}, {\"Sid\": \"AllowReadingPrefix034\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-034/*\"]}, {\"Sid\": \"AllowReadingPrefix035\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-035/*\"]}, {\"Sid\": \"AllowReadingPrefix036\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-036/*\"]}, {\"Sid\": \"AllowReadingPrefix037\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-037/*\"]}, {\"Sid\": \"AllowReadingPrefix038\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-038/*\"]}, {\"Sid\": \"AllowReadingPrefix039\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-039/*\"]}]}"
+      },
+      "responseElements": null,
+      "requestID": "AC84DF5592F9D4A5",
+      "eventID": "43600080-a0dd-7a8f-ce11-02782bb07714",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "Root",
+        "principalId": "123456789012",
+        "arn": "arn:aws:iam::123456789012:root",
+        "accountId": "123456789012",
+        "userName": null
+      },
+      "eventTime": "2026-12-18T01:57:23Z",
+      "eventSource": "ec2.amazonaws.com",
+      "eventName": "DescribeInstances",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.22",
+      "userAgent": "console.amazonaws.com",
+      "requestParameters": null,
+      "requestID": "E5E8946EE5BAC1DF",
+      "eventID": "b24f49ba-9153-9071-8c95-6a4457255f46",
+      "errorCode": "UnauthorizedOperation",
+      "errorMessage": "You are not authorized to perform this operation.",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE3717:synthetic-ingest-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-ingest-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE62328954",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE6378",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T02:07:36Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "GetCallerIdentity",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.11",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": null,
+      "responseElements": null,
+      "requestID": "D5D6C7073D4F468F",
+      "eventID": "7f4cd6a3-fad2-93b1-8500-1491ee011a50",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE6994:synthetic-analyst-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-analyst-role/synthetic-analyst-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE18430840",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE8895",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-analyst-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-analyst-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T02:17:49Z",
+      "eventSource": "athena.amazonaws.com",
+      "eventName": "StartQueryExecution",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.12",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "queryString": "SELECT count(*) FROM floe_example.cloudtrail",
+        "workGroup": "primary",
+        "resultConfiguration": {
+          "outputLocation": "s3://synthetic-warehouse-123456789012/athena-results/"
+        }
+      },
+      "responseElements": {
+        "queryExecutionId": "46f26331-b9b1-5928-50d4-51d1f7654142"
+      },
+      "requestID": "18F01495F127D520",
+      "eventID": "6a60fe8c-b55d-10c6-00aa-66cd9435b324",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE6345:synthetic-ingest-fn-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-fn/synthetic-ingest-fn-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE26691899",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE3065",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-fn",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-fn"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T02:28:02Z",
+      "eventSource": "logs.amazonaws.com",
+      "eventName": "CreateLogStream",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.13",
+      "userAgent": "aws-lambda-java/synthetic",
+      "requestParameters": {
+        "logGroupName": "/aws/lambda/synthetic-ingest",
+        "logStreamName": "2026/12/18/[$LATEST]0000000000000000000000000000000a"
+      },
+      "responseElements": null,
+      "requestID": "3EC8AEFD9D671C21",
+      "eventID": "5cd8b2e7-85c1-554b-bbc3-bd91ebcca2f9",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE4155:synthetic-build-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-build-role/synthetic-build-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE87926056",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE7150",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-build-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-build-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T02:38:15Z",
+      "eventSource": "secretsmanager.amazonaws.com",
+      "eventName": "GetSecretValue",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.14",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "secretId": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+      },
+      "responseElements": null,
+      "requestID": "38DB766FD6783DEF",
+      "eventID": "6eb4d4a6-ec28-3496-ee9a-199d705a948e",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::SecretsManager::Secret",
+          "ARN": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE07124",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE03140275",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T02:48:28Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.15",
+      "userAgent": "aws-sdk-go/1.44.0 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "key": "AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+      },
+      "responseElements": null,
+      "requestID": "EDE59206BC529A53",
+      "eventID": "3d6ce467-a004-570e-4d8f-af046d360dc8",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-logs-123456789012-us-east-2/AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-logs-123456789012-us-east-2.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE6906:synthetic-export-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-export-role/synthetic-export-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE56331302",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE5715",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-export-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-export-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T02:58:41Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.16",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-private-123456789012",
+        "key": "exports/report.csv"
+      },
+      "responseElements": null,
+      "requestID": "D332306950A443D3",
+      "eventID": "cc8280ee-a8e8-9cc6-7587-f729fec4e5ca",
+      "errorCode": "AccessDenied",
+      "errorMessage": "Access Denied",
+      "readOnly": false,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-private-123456789012/exports/report.csv"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-private-123456789012.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE0401:synthetic-deploy-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-deploy-role/synthetic-deploy-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE69900879",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE2691",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-deploy-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-deploy-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T03:08:54Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.17",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+        "roleSessionName": "synthetic-session",
+        "durationSeconds": 3600
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE21533947",
+          "expiration": "2026-12-18T04:08:54Z"
+        },
+        "assumedRoleUser": {
+          "assumedRoleId": "AROAEXAMPLE4094:synthetic-session",
+          "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-session"
+        }
+      },
+      "requestID": "7DB7D2F50F524C19",
+      "eventID": "008372d4-6f4c-187c-df37-204e9d91d6c0",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE71117",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE76397219",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T03:19:07Z",
+      "eventSource": "signin.amazonaws.com",
+      "eventName": "ConsoleLogin",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.18",
+      "userAgent": "Mozilla/5.0 synthetic",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "requestID": "862EE2760FCE210D",
+      "eventID": "2942b0b7-6be4-c368-c42d-6d70aa63c235",
+      "additionalEventData": {
+        "MFAUsed": "No",
+        "LoginTo": "https://console.aws.amazon.com/console/home"
+      },
+      "readOnly": false,
+      "eventType": "AwsConsoleSignIn",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE94111",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE50429713",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T03:29:20Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "ListBuckets",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.19",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "responseElements": null,
+      "eventID": "8cf1b033-f24c-4e50-9b54-fcf012def763",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE0630:synthetic-reader-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-reader-role/synthetic-reader-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE00342978",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE5798",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-reader-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-reader-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T03:39:33Z",
+      "eventSource": "kms.amazonaws.com",
+      "eventName": "Decrypt",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.20",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "keyId": "arn:aws:kms:us-east-2:123456789012:key/00000000-0000-4000-8000-00000000000a"
+      },
+      "responseElements": null,
+      "requestID": "73292D8950928D20",
+      "eventID": "a49f6254-8366-ff01-683f-3b4148e300ce",
+      "readOnly": true,
+      "resources": [],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE86386",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE99089210",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T03:49:46Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutBucketPolicy",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.21",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "bucketPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowReadingPrefix000\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-000/*\"]}, {\"Sid\": \"AllowReadingPrefix001\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-001/*\"]}, {\"Sid\": \"AllowReadingPrefix002\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-002/*\"]}, {\"Sid\": \"AllowReadingPrefix003\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-003/*\"]}, {\"Sid\": \"AllowReadingPrefix004\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-004/*\"]}, {\"Sid\": \"AllowReadingPrefix005\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-005/*\"]}, {\"Sid\": \"AllowReadingPrefix006\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-006/*\"]}, {\"Sid\": \"AllowReadingPrefix007\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-007/*\"]}, {\"Sid\": \"AllowReadingPrefix008\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-008/*\"]}, {\"Sid\": \"AllowReadingPrefix009\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-009/*\"]}, {\"Sid\": \"AllowReadingPrefix010\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-010/*\"]}, {\"Sid\": \"AllowReadingPrefix011\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-011/*\"]}, {\"Sid\": \"AllowReadingPrefix012\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-012/*\"]}, {\"Sid\": \"AllowReadingPrefix013\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-013/*\"]}, {\"Sid\": \"AllowReadingPrefix014\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-014/*\"]}, {\"Sid\": \"AllowReadingPrefix015\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-015/*\"]}, {\"Sid\": \"AllowReadingPrefix016\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-016/*\"]}, {\"Sid\": \"AllowReadingPrefix017\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-017/*\"]}, {\"Sid\": \"AllowReadingPrefix018\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-018/*\"]}, {\"Sid\": \"AllowReadingPrefix019\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-019/*\"]}, {\"Sid\": \"AllowReadingPrefix020\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-020/*\"]}, {\"Sid\": \"AllowReadingPrefix021\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-021/*\"]}, {\"Sid\": \"AllowReadingPrefix022\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-022/*\"]}, {\"Sid\": \"AllowReadingPrefix023\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-023/*\"]}, {\"Sid\": \"AllowReadingPrefix024\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-024/*\"]}, {\"Sid\": \"AllowReadingPrefix025\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-025/*\"]}, {\"Sid\": \"AllowReadingPrefix026\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-026/*\"]}, {\"Sid\": \"AllowReadingPrefix027\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-027/*\"]}, {\"Sid\": \"AllowReadingPrefix028\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-028/*\"]}, {\"Sid\": \"AllowReadingPrefix029\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-029/*\"]}, {\"Sid\": \"AllowReadingPrefix030\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-030/*\"]}, {\"Sid\": \"AllowReadingPrefix031\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-031/*\"]}, {\"Sid\": \"AllowReadingPrefix032\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-032/*\"]}, {\"Sid\": \"AllowReadingPrefix033\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-033/*\"]}, {\"Sid\": \"AllowReadingPrefix034\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-034/*\"]}, {\"Sid\": \"AllowReadingPrefix035\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-035/*\"]}, {\"Sid\": \"AllowReadingPrefix036\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-036/*\"]}, {\"Sid\": \"AllowReadingPrefix037\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-037/*\"]}, {\"Sid\": \"AllowReadingPrefix038\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-038/*\"]}, {\"Sid\": \"AllowReadingPrefix039\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-039/*\"]}]}"
+      },
+      "responseElements": null,
+      "requestID": "72BBD06355AFD2A5",
+      "eventID": "62da7af7-0464-6c0f-a53c-6628b1ffab0f",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "Root",
+        "principalId": "123456789012",
+        "arn": "arn:aws:iam::123456789012:root",
+        "accountId": "123456789012",
+        "userName": null
+      },
+      "eventTime": "2026-12-18T03:59:59Z",
+      "eventSource": "ec2.amazonaws.com",
+      "eventName": "DescribeInstances",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.22",
+      "userAgent": "console.amazonaws.com",
+      "requestParameters": null,
+      "requestID": "D85F29237E64E27B",
+      "eventID": "81297667-1811-dc45-879a-516ce56cb527",
+      "errorCode": "UnauthorizedOperation",
+      "errorMessage": "You are not authorized to perform this operation.",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE7779:synthetic-ingest-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-ingest-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE35146715",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE2060",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T04:10:12Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "GetCallerIdentity",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.11",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": null,
+      "responseElements": null,
+      "requestID": "56377B5F1B402B53",
+      "eventID": "c695a607-dc9e-0b21-eca8-dcec657f2e0b",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE9059:synthetic-analyst-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-analyst-role/synthetic-analyst-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE72836291",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE1168",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-analyst-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-analyst-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T04:20:25Z",
+      "eventSource": "athena.amazonaws.com",
+      "eventName": "StartQueryExecution",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.12",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "queryString": "SELECT count(*) FROM floe_example.cloudtrail",
+        "workGroup": "primary",
+        "resultConfiguration": {
+          "outputLocation": "s3://synthetic-warehouse-123456789012/athena-results/"
+        }
+      },
+      "responseElements": {
+        "queryExecutionId": "cc4bcb35-c1d9-4ec7-293e-dc27b818be6f"
+      },
+      "requestID": "0EB415F4E02C28DF",
+      "eventID": "d9a9b26a-7c71-137d-4377-57174b1da659",
+      "errorCode": "AccessDenied",
+      "errorMessage": "User is not authorized to perform athena:StartQueryExecution.",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE7683:synthetic-ingest-fn-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-fn/synthetic-ingest-fn-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE69523628",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE6504",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-ingest-fn",
+            "accountId": "123456789012",
+            "userName": "synthetic-ingest-fn"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T04:30:38Z",
+      "eventSource": "logs.amazonaws.com",
+      "eventName": "CreateLogStream",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.13",
+      "userAgent": "aws-lambda-java/synthetic",
+      "requestParameters": {
+        "logGroupName": "/aws/lambda/synthetic-ingest",
+        "logStreamName": "2026/12/18/[$LATEST]0000000000000000000000000000000a"
+      },
+      "responseElements": null,
+      "requestID": "378A09228A66D6CC",
+      "eventID": "7eab9df2-84b8-dda5-8ec8-819ddaf9facc",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE8432:synthetic-build-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-build-role/synthetic-build-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE13083389",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE8099",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-build-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-build-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T04:40:51Z",
+      "eventSource": "secretsmanager.amazonaws.com",
+      "eventName": "GetSecretValue",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.14",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "secretId": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+      },
+      "responseElements": null,
+      "requestID": "4ABDAA8B5F7C184B",
+      "eventID": "a78bdda9-b9ea-64ef-ddc9-4d13ec6d2ce4",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::SecretsManager::Secret",
+          "ARN": "arn:aws:secretsmanager:us-east-2:123456789012:secret:synthetic/example-token-AbCdEf"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE77359",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE58164189",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T04:51:04Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "GetObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.15",
+      "userAgent": "aws-sdk-go/1.44.0 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "key": "AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+      },
+      "responseElements": null,
+      "requestID": "AF04B4410AC3F7E1",
+      "eventID": "fea7092a-4d6c-aeaf-8adf-eebf95f3231a",
+      "readOnly": true,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-logs-123456789012-us-east-2/AWSLogs/123456789012/CloudTrail/us-east-2/2026/12/18/example.json.gz"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-logs-123456789012-us-east-2.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE7414:synthetic-export-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-export-role/synthetic-export-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE49344508",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE8780",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-export-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-export-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T05:01:17Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutObject",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.16",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-private-123456789012",
+        "key": "exports/report.csv"
+      },
+      "responseElements": null,
+      "requestID": "FD8E843FB522909D",
+      "eventID": "4b172408-1c58-9aa9-dc85-f6b6d3e8c4e1",
+      "errorCode": "AccessDenied",
+      "errorMessage": "Access Denied",
+      "readOnly": false,
+      "resources": [
+        {
+          "accountId": "123456789012",
+          "type": "AWS::S3::Object",
+          "ARN": "arn:aws:s3:::synthetic-private-123456789012/exports/report.csv"
+        }
+      ],
+      "eventType": "AwsApiCall",
+      "managementEvent": false,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Data",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "synthetic-private-123456789012.s3.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE7274:synthetic-deploy-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-deploy-role/synthetic-deploy-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE40549876",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE2484",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-deploy-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-deploy-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T05:11:30Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.17",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-ingest-role",
+        "roleSessionName": "synthetic-session",
+        "durationSeconds": 3600
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE78806301",
+          "expiration": "2026-12-18T06:11:30Z"
+        },
+        "assumedRoleUser": {
+          "assumedRoleId": "AROAEXAMPLE3772:synthetic-session",
+          "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-ingest-role/synthetic-session"
+        }
+      },
+      "requestID": "C0E28A301DD41003",
+      "eventID": "b34c8e65-a2c3-1e50-3bde-bdd8a49e0dfd",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE78331",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE91612728",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T05:21:43Z",
+      "eventSource": "signin.amazonaws.com",
+      "eventName": "ConsoleLogin",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.18",
+      "userAgent": "Mozilla/5.0 synthetic",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "requestID": "A7C9EFA2B1631049",
+      "eventID": "2353a2d7-745e-14e3-bcad-f896cf7301fb",
+      "additionalEventData": {
+        "MFAUsed": "No",
+        "LoginTo": "https://console.aws.amazon.com/console/home"
+      },
+      "readOnly": false,
+      "eventType": "AwsConsoleSignIn",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE80412",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE66829448",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T05:31:56Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "ListBuckets",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.19",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "responseElements": null,
+      "eventID": "97a3bc20-3a95-0cc9-2ec0-27ec097bc843",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE9356:synthetic-reader-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-reader-role/synthetic-reader-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE81683617",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE5193",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-reader-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-reader-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-18T05:42:09Z",
+      "eventSource": "kms.amazonaws.com",
+      "eventName": "Decrypt",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.20",
+      "userAgent": "Boto3/1.34 synthetic",
+      "requestParameters": {
+        "keyId": "arn:aws:kms:us-east-2:123456789012:key/00000000-0000-4000-8000-00000000000a"
+      },
+      "responseElements": null,
+      "requestID": "04DFF515FD1CE2D4",
+      "eventID": "38847229-16c4-8169-9b67-40ce99f6624f",
+      "readOnly": true,
+      "resources": [],
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "IAMUser",
+        "principalId": "AIDAEXAMPLE93182",
+        "arn": "arn:aws:iam::123456789012:user/example-analyst",
+        "accountId": "123456789012",
+        "accessKeyId": "AKIAEXAMPLE13957868",
+        "userName": "example-analyst"
+      },
+      "eventTime": "2026-12-18T05:52:22Z",
+      "eventSource": "s3.amazonaws.com",
+      "eventName": "PutBucketPolicy",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.21",
+      "userAgent": "aws-cli/2.15 synthetic",
+      "requestParameters": {
+        "bucketName": "synthetic-logs-123456789012-us-east-2",
+        "bucketPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"AllowReadingPrefix000\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-000/*\"]}, {\"Sid\": \"AllowReadingPrefix001\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-001/*\"]}, {\"Sid\": \"AllowReadingPrefix002\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-002/*\"]}, {\"Sid\": \"AllowReadingPrefix003\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-003/*\"]}, {\"Sid\": \"AllowReadingPrefix004\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-004/*\"]}, {\"Sid\": \"AllowReadingPrefix005\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-005/*\"]}, {\"Sid\": \"AllowReadingPrefix006\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-006/*\"]}, {\"Sid\": \"AllowReadingPrefix007\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-007/*\"]}, {\"Sid\": \"AllowReadingPrefix008\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-008/*\"]}, {\"Sid\": \"AllowReadingPrefix009\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-009/*\"]}, {\"Sid\": \"AllowReadingPrefix010\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-010/*\"]}, {\"Sid\": \"AllowReadingPrefix011\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-011/*\"]}, {\"Sid\": \"AllowReadingPrefix012\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-012/*\"]}, {\"Sid\": \"AllowReadingPrefix013\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-013/*\"]}, {\"Sid\": \"AllowReadingPrefix014\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-014/*\"]}, {\"Sid\": \"AllowReadingPrefix015\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-015/*\"]}, {\"Sid\": \"AllowReadingPrefix016\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-016/*\"]}, {\"Sid\": \"AllowReadingPrefix017\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-017/*\"]}, {\"Sid\": \"AllowReadingPrefix018\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-018/*\"]}, {\"Sid\": \"AllowReadingPrefix019\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-019/*\"]}, {\"Sid\": \"AllowReadingPrefix020\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-020/*\"]}, {\"Sid\": \"AllowReadingPrefix021\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-021/*\"]}, {\"Sid\": \"AllowReadingPrefix022\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-022/*\"]}, {\"Sid\": \"AllowReadingPrefix023\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-023/*\"]}, {\"Sid\": \"AllowReadingPrefix024\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-024/*\"]}, {\"Sid\": \"AllowReadingPrefix025\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-025/*\"]}, {\"Sid\": \"AllowReadingPrefix026\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-026/*\"]}, {\"Sid\": \"AllowReadingPrefix027\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-027/*\"]}, {\"Sid\": \"AllowReadingPrefix028\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-028/*\"]}, {\"Sid\": \"AllowReadingPrefix029\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-029/*\"]}, {\"Sid\": \"AllowReadingPrefix030\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-030/*\"]}, {\"Sid\": \"AllowReadingPrefix031\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-031/*\"]}, {\"Sid\": \"AllowReadingPrefix032\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-032/*\"]}, {\"Sid\": \"AllowReadingPrefix033\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-033/*\"]}, {\"Sid\": \"AllowReadingPrefix034\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-034/*\"]}, {\"Sid\": \"AllowReadingPrefix035\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-0\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-035/*\"]}, {\"Sid\": \"AllowReadingPrefix036\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-1\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-036/*\"]}, {\"Sid\": \"AllowReadingPrefix037\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-2\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-037/*\"]}, {\"Sid\": \"AllowReadingPrefix038\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-3\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-038/*\"]}, {\"Sid\": \"AllowReadingPrefix039\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::123456789012:role/synthetic-reader-4\"}, \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"], \"Resource\": [\"arn:aws:s3:::synthetic-logs-123456789012-us-east-2/prefix-039/*\"]}]}"
+      },
+      "responseElements": null,
+      "requestID": "09C35E08DC9761A8",
+      "eventID": "23e26f87-9ca8-adcb-447f-a0e7ace85903",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    }
+  ]
+}

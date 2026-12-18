@@ -1,0 +1,498 @@
+{
+  "Records": [
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "accountId": "123456789012",
+        "invokedBy": "glue.amazonaws.com"
+      },
+      "eventTime": "2026-12-17T01:00:00Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "UpdateLineageNode",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "glue.amazonaws.com",
+      "userAgent": "glue.amazonaws.com",
+      "requestParameters": null,
+      "responseElements": null,
+      "eventID": "8cf12393-88a2-b241-5060-9b87192b3286",
+      "additionalEventData": {
+        "identifier": "lin891202784",
+        "sourceIdentifier": "s3://synthetic-warehouse-123456789012/warehouse/floe_example.db/cloudtrail",
+        "typeName": "DatasetLineageNode"
+      },
+      "readOnly": false,
+      "eventType": "AwsServiceEvent",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE4586:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE57389928",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE5240",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T01:13:31Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.30",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+        "roleSessionName": "glue-session",
+        "durationSeconds": 900
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE00000000",
+          "expiration": "2026-12-17T02:00:01Z"
+        }
+      },
+      "requestID": "E0CCE37F92FCC307",
+      "eventID": "b796e678-a577-f942-c31d-86ceca9d7fac",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "sts.us-east-2.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE1950:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE98905435",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE7174",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T01:27:02Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "GetTable",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.31",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "databaseName": "floe_example",
+        "name": "cloudtrail",
+        "catalogId": "123456789012"
+      },
+      "responseElements": {
+        "table": {
+          "name": "cloudtrail"
+        }
+      },
+      "requestID": "E8B436EEE34CD40F",
+      "eventID": "4bfdc798-0759-441d-2a41-3b2f98f45ce9",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "accountId": "123456789012",
+        "invokedBy": "glue.amazonaws.com"
+      },
+      "eventTime": "2026-12-17T01:40:33Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "UpdateLineageNode",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "glue.amazonaws.com",
+      "userAgent": "glue.amazonaws.com",
+      "requestParameters": null,
+      "responseElements": null,
+      "eventID": "06624138-0bf2-0670-86d0-a128cccca589",
+      "additionalEventData": {
+        "identifier": "lin915674520",
+        "sourceIdentifier": "s3://synthetic-warehouse-123456789012/warehouse/floe_example.db/cloudtrail",
+        "typeName": "DatasetLineageNode"
+      },
+      "readOnly": false,
+      "eventType": "AwsServiceEvent",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE5535:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE97809071",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE7561",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T01:54:04Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.30",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+        "roleSessionName": "glue-session",
+        "durationSeconds": 900
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE00000000",
+          "expiration": "2026-12-17T02:00:04Z"
+        }
+      },
+      "requestID": "8BA622E94597DF81",
+      "eventID": "72b2afb8-32c3-8e4a-151a-0944405e17a4",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "sts.us-east-2.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE0386:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE32317020",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE6942",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T02:07:35Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "GetTable",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.31",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "databaseName": "floe_example",
+        "name": "cloudtrail",
+        "catalogId": "123456789012"
+      },
+      "responseElements": null,
+      "requestID": "B53E897119DC671B",
+      "eventID": "6c6dc2e6-e011-b102-fbc9-7038646935c0",
+      "errorCode": "EntityNotFoundException",
+      "errorMessage": "Table cloudtrail not found.",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "accountId": "123456789012",
+        "invokedBy": "glue.amazonaws.com"
+      },
+      "eventTime": "2026-12-17T02:21:06Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "UpdateLineageNode",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "glue.amazonaws.com",
+      "userAgent": "glue.amazonaws.com",
+      "requestParameters": null,
+      "responseElements": null,
+      "eventID": "6de4cc94-9ce5-f2f1-cd6b-73215d62dc15",
+      "additionalEventData": {
+        "identifier": "lin341276446",
+        "sourceIdentifier": "s3://synthetic-warehouse-123456789012/warehouse/floe_example.db/cloudtrail",
+        "typeName": "DatasetLineageNode"
+      },
+      "readOnly": false,
+      "eventType": "AwsServiceEvent",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE1904:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE10564493",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE4451",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T02:34:37Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.30",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+        "roleSessionName": "glue-session",
+        "durationSeconds": 900
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE00000000",
+          "expiration": "2026-12-17T02:00:07Z"
+        }
+      },
+      "requestID": "F19AAD2C1936C8EC",
+      "eventID": "6353c6b7-d879-412b-7be2-d7b9ad0687bb",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "sts.us-east-2.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE5497:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE00987434",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE9395",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T02:48:08Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "GetTable",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.31",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "databaseName": "floe_example",
+        "name": "cloudtrail",
+        "catalogId": "123456789012"
+      },
+      "responseElements": {
+        "table": {
+          "name": "cloudtrail"
+        }
+      },
+      "requestID": "D4B7252BF589C524",
+      "eventID": "5fde9dd7-5f0b-f183-947a-6c0f60ca74c7",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "accountId": "123456789012",
+        "invokedBy": "glue.amazonaws.com"
+      },
+      "eventTime": "2026-12-17T03:01:39Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "UpdateLineageNode",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "glue.amazonaws.com",
+      "userAgent": "glue.amazonaws.com",
+      "requestParameters": null,
+      "responseElements": null,
+      "eventID": "9c0e8ad1-6113-8360-9eff-68c6edd3e66e",
+      "additionalEventData": {
+        "identifier": "lin712828899",
+        "sourceIdentifier": "s3://synthetic-warehouse-123456789012/warehouse/floe_example.db/cloudtrail",
+        "typeName": "DatasetLineageNode"
+      },
+      "readOnly": false,
+      "eventType": "AwsServiceEvent",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE1878:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE74800588",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE8674",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T03:15:10Z",
+      "eventSource": "sts.amazonaws.com",
+      "eventName": "AssumeRole",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.30",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+        "roleSessionName": "glue-session",
+        "durationSeconds": 900
+      },
+      "responseElements": {
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLE00000000",
+          "expiration": "2026-12-17T02:00:10Z"
+        }
+      },
+      "requestID": "B6A93A0ED9DD3637",
+      "eventID": "fa142dc5-80a1-e6b9-bf65-db2f85c1565d",
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management",
+      "tlsDetails": {
+        "tlsVersion": "TLSv1.3",
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "sts.us-east-2.amazonaws.com"
+      }
+    },
+    {
+      "eventVersion": "1.11",
+      "userIdentity": {
+        "type": "AssumedRole",
+        "principalId": "AROAEXAMPLE6856:synthetic-catalog-role-session",
+        "arn": "arn:aws:sts::123456789012:assumed-role/synthetic-catalog-role/synthetic-catalog-role-session",
+        "accountId": "123456789012",
+        "accessKeyId": "ASIAEXAMPLE07729517",
+        "sessionContext": {
+          "sessionIssuer": {
+            "type": "Role",
+            "principalId": "AROAEXAMPLE9932",
+            "arn": "arn:aws:iam::123456789012:role/synthetic-catalog-role",
+            "accountId": "123456789012",
+            "userName": "synthetic-catalog-role"
+          },
+          "attributes": {
+            "creationDate": "2026-12-18T06:00:00Z",
+            "mfaAuthenticated": "false"
+          }
+        }
+      },
+      "eventTime": "2026-12-17T03:28:41Z",
+      "eventSource": "glue.amazonaws.com",
+      "eventName": "GetTable",
+      "awsRegion": "us-east-2",
+      "sourceIPAddress": "192.0.2.31",
+      "userAgent": "aws-sdk-java/2.25 synthetic",
+      "requestParameters": {
+        "databaseName": "floe_example",
+        "name": "cloudtrail",
+        "catalogId": "123456789012"
+      },
+      "responseElements": {
+        "table": {
+          "name": "cloudtrail"
+        }
+      },
+      "requestID": "0E20A588F6EBF898",
+      "eventID": "dcd1a1b6-b758-4848-bd29-8abd9d387e38",
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "recipientAccountId": "123456789012",
+      "eventCategory": "Management"
+    }
+  ]
+}

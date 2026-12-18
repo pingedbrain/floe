@@ -1,0 +1,14 @@
+[package]
+name = "fast-append"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+arrow-array = "58"
+arrow-schema = "58"
+iceberg = "0.11"
+iceberg-catalog-glue = "0.11"
+iceberg-catalog-rest = "0.11"
+iceberg-storage-opendal = { version = "0.11", features = ["opendal-s3"] }
+parquet = "58"
+tokio = { version = "1.54.2", features = ["full"] }

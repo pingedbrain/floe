@@ -1,0 +1,52 @@
+[package]
+name = "floe"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Ingest AWS CloudTrail logs from S3 into an Iceberg table (AWS Lambda, SQS-driven)."
+license = "Apache-2.0"
+repository = "https://github.com/pingedbrain/floe"
+homepage = "https://github.com/pingedbrain/floe"
+documentation = "https://docs.rs/floe"
+readme = "../../README.md"
+keywords = ["cloudtrail", "iceberg", "lambda", "aws", "ingest"]
+categories = ["database", "web-programming"]
+
+[features]
+# Fault-injection hooks for the tests. Off by default; CI and scripts/e2e-local.sh enable it.
+test-hooks = []
+
+[[test]]
+name = "aws_sandbox"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "e2e_local"
+required-features = ["test-hooks"]
+
+[dependencies]
+floe-cloudtrail = { path = "../floe-cloudtrail", version = "0.1.0" }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+arrow-cast = { workspace = true }
+parquet = { workspace = true }
+iceberg = { workspace = true }
+iceberg-catalog-rest = { workspace = true }
+iceberg-storage-opendal = { workspace = true }
+iceberg-catalog-glue = { workspace = true }
+percent-encoding = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+aws-sdk-dynamodb = { workspace = true }
+aws-config = { workspace = true }
+aws-sdk-s3 = { workspace = true }
+lambda_runtime = { workspace = true }
+aws_lambda_events = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+flate2 = { workspace = true }

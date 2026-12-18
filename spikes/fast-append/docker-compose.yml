@@ -1,0 +1,25 @@
+# MinIO images are no longer on Docker Hub; RustFS is an S3-compatible stand-in.
+services:
+  s3:
+    image: rustfs/rustfs:latest
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: admin
+      RUSTFS_SECRET_KEY: password
+    ports: ["9000:9000"]
+
+  rest:
+    image: apache/iceberg-rest-fixture:latest
+    depends_on: [s3]
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://s3:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    ports: ["8181:8181"]
+
+# Create the bucket once after `up`:
+#   curl -s -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse

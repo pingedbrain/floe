@@ -1,0 +1,8 @@
+target/
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/*.zip
+deploy/terraform/tfplan*
+# private notes, never published
+.private/

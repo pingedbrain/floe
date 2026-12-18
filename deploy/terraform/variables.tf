@@ -1,0 +1,83 @@
+variable "region" {
+  description = "AWS region for every resource (the e2e account is pinned to us-east-2)."
+  type        = string
+  default     = "us-east-2"
+}
+
+variable "name_prefix" {
+  description = "Prefix for every resource name. Keep it so cleanup can be checked by name."
+  type        = string
+  default     = "floe-e2e-"
+}
+
+variable "create_trail" {
+  description = "Create a single-region CloudTrail trail (management events) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails."
+  type        = bool
+  default     = false
+}
+
+variable "lambda_zip_path" {
+  description = "Path to the cargo-lambda bootstrap zip (arm64, provided.al2023)."
+  type        = string
+  default     = "../../target/lambda/floe/bootstrap.zip"
+}
+
+variable "lambda_memory_mb" {
+  type    = number
+  default = 512
+}
+
+variable "lambda_timeout_s" {
+  description = "One invocation reads, writes and commits a whole SQS batch: room for a 100-object batch plus commit retries."
+  type        = number
+  default     = 300
+}
+
+variable "batch_size" {
+  description = "Objects per SQS batch = objects per Iceberg commit. Above 10 needs batch_window_s >= 1 (AWS rule)."
+  type        = number
+  default     = 100
+}
+
+variable "max_concurrency" {
+  description = "ESM maximum concurrency (Lambda instances polling the queue = concurrent Iceberg writers). AWS minimum is 2."
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.max_concurrency >= 2 && var.max_concurrency <= 1000
+    error_message = "maximum_concurrency must be between 2 and 1000."
+  }
+}
+
+variable "batch_window_s" {
+  type    = number
+  default = 30
+}
+
+variable "ledger_ttl_days" {
+  type    = number
+  default = 7
+}
+
+variable "log_retention_days" {
+  type    = number
+  default = 7
+}
+
+variable "purpose_tag" {
+  description = "Value of the purpose tag on every resource (cleanup is checked by this tag)."
+  type        = string
+  default     = "floe-e2e"
+}
+
+variable "alarm_sns_topic_arn" {
+  description = "Optional SNS topic ARN for the DLQ alarm. Null = alarm exists, no action."
+  type        = string
+  default     = null
+}
+
+variable "glue_database" {
+  description = "Glue database name (underscores, no dashes)."
+  type        = string
+  default     = "floe_e2e"
+}

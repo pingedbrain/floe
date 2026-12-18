@@ -1,0 +1,68 @@
+# floe: deploy/terraform
+
+Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
+
+S3 (CloudTrail logs) → S3 notification (`AWSLogs/`) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (TTL `ttl`) + Glue Iceberg table in the warehouse bucket.
+
+Status: this configuration has been validated (`terraform fmt`, `terraform validate`). It has **not** been applied in AWS since the alarm and the redrive procedure were added, so the alarm has not been exercised.
+
+Resource names use the `name_prefix` variable (default `floe-e2e-`). The Glue database is `floe_e2e` (Glue does not accept dashes). Every resource carries `purpose=<purpose_tag>` (default `floe-e2e`). The Glue database name is the `glue_database` variable (default `floe_e2e`).
+
+## Prerequisites
+
+- Lambda bootstrap zip: `cargo lambda build --release --arm64 -p floe --output-format zip` (writes `target/lambda/floe/bootstrap.zip`, the default `lambda_zip_path`). Cross-linking needs `zig` on PATH.
+- AWS credentials for the target account (for example an SSO profile named `my-profile`).
+
+## Apply
+
+```bash
+cd deploy/terraform
+eval "$(aws configure export-credentials --profile my-profile --format env)"
+terraform init
+terraform apply -var create_trail=true   # create_trail=false: no CloudTrail trail, bucket and queue only
+```
+
+The state is local (`terraform.tfstate`, gitignored). Do not commit it.
+
+## Alarm on the DLQ
+
+`aws_cloudwatch_metric_alarm.dlq_not_empty` fires when the DLQ holds one or more messages (`ApproximateNumberOfMessagesVisible > 0`, one 5-minute period). Each DLQ message is an S3 object that failed five receives. Set `alarm_sns_topic_arn` to an SNS topic to get a notification; leave it null and the alarm only changes state.
+
+## Redrive (after the cause is fixed)
+
+Move the failed messages back to the ingest queue:
+
+```bash
+DLQ_ARN=$(aws sqs get-queue-attributes --queue-url "$(terraform output -raw dlq_url)" --attribute-names QueueArn --query Attributes.QueueArn --output text)
+INGEST_ARN=$(aws sqs get-queue-attributes --queue-url "$(terraform output -raw queue_url)" --attribute-names QueueArn --query Attributes.QueueArn --output text)
+aws sqs start-message-move-task --source-arn "$DLQ_ARN" --destination-arn "$INGEST_ARN"
+aws sqs list-message-move-tasks --source-arn "$DLQ_ARN"   # check status
+```
+
+Redriven objects go through the same ledger, so objects already committed are skipped as duplicates.
+
+## Destroy
+
+```bash
+cd deploy/terraform
+eval "$(aws configure export-credentials --profile my-profile --format env)"
+# The Iceberg table is created by the Lambda, not by Terraform: drop it first so the warehouse prefix is empty.
+aws glue delete-table --database-name floe_e2e --name cloudtrail || true
+terraform destroy -var create_trail=true
+```
+
+Buckets use `force_destroy = true`, so `destroy` empties them. Verify nothing is left:
+
+```bash
+aws resourcegroupstaggingapi get-resources --tag-filters Key=purpose,Values=floe-e2e --query 'ResourceTagMappingList[].ResourceARN'
+```
+
+Glue databases do not take tags: check `aws glue get-database --name floe_e2e` separately.
+
+## Notes
+
+- Visibility timeout is `6 × (lambda_timeout_s + batch_window_s)` (AWS guidance for SQS event sources).
+- `max_concurrency` is the event source mapping `MaximumConcurrency`. AWS documents a minimum of 2 and a maximum of 1000 ([API_ScalingConfig](https://docs.aws.amazon.com/lambda/latest/api/API_ScalingConfig.html)); the variable enforces the same range.
+- Snapshot expiration is not managed by Terraform: floe creates the Glue table at runtime, so a `aws_glue_catalog_table_optimizer` cannot reference it. The command is in [`docs/compaction.md`](../../docs/compaction.md).
+- Lambda reads `FLOE_*` env vars that match `Config::from_env` in `crates/floe/src/lib.rs`.
+- The Glue database `location_uri` must NOT end with `/`. A trailing slash makes Iceberg write the table location as `warehouse//cloudtrail`, and Athena then cannot find the metadata (found in the e2e run).

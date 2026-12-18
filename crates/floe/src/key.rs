@@ -1,0 +1,86 @@
+//! S3 key decoding and source routing (PROCESS vs SKIP by path segment).
+
+use percent_encoding::percent_decode_str;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyClass {
+    Ingest,
+    SkipDigest,
+    SkipInsight,
+    SkipOther,
+}
+
+/// S3 event keys are URL-encoded (`+` is a space, then percent-encoding).
+pub fn decode_key(raw: &str) -> String {
+    let plus_as_space = raw.replace('+', " ");
+    percent_decode_str(&plus_as_space)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
+/// Classifies by whole path segment, never by substring.
+pub fn classify(key: &str) -> KeyClass {
+    let segments: Vec<&str> = key.split('/').collect();
+    if segments.contains(&"CloudTrail-Digest") {
+        KeyClass::SkipDigest
+    } else if segments.contains(&"CloudTrail-Insight") {
+        KeyClass::SkipInsight
+    } else if segments.contains(&"CloudTrail") && key.ends_with(".json.gz") {
+        KeyClass::Ingest
+    } else {
+        KeyClass::SkipOther
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREFIX: &str = "AWSLogs/123456789012";
+
+    #[test]
+    fn cloudtrail_file_is_ingested() {
+        let key = format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/x.json.gz");
+        assert_eq!(classify(&key), KeyClass::Ingest);
+    }
+
+    #[test]
+    fn digest_is_skipped_as_digest() {
+        let key = format!("{PREFIX}/CloudTrail-Digest/us-east-1/2026/12/17/x.json.gz");
+        assert_eq!(classify(&key), KeyClass::SkipDigest);
+    }
+
+    #[test]
+    fn insight_is_skipped_as_insight() {
+        let key = format!("{PREFIX}/CloudTrail-Insight/us-east-1/2026/12/17/x.json.gz");
+        assert_eq!(classify(&key), KeyClass::SkipInsight);
+    }
+
+    #[test]
+    fn substring_is_not_a_segment() {
+        let key = format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/Insights-backup.json.gz");
+        assert_eq!(classify(&key), KeyClass::Ingest);
+    }
+
+    #[test]
+    fn non_cloudtrail_key_is_skipped_as_other() {
+        assert_eq!(classify("data/otro/x.json.gz"), KeyClass::SkipOther);
+    }
+
+    #[test]
+    fn cloudtrail_without_json_gz_is_skipped_as_other() {
+        let key = format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/x.json");
+        assert_eq!(classify(&key), KeyClass::SkipOther);
+    }
+
+    #[test]
+    fn key_is_decoded_before_classifying_and_fetching() {
+        let raw = format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/a+b%3Ac.json.gz");
+        let decoded = decode_key(&raw);
+        assert_eq!(
+            decoded,
+            format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/a b:c.json.gz")
+        );
+        assert_eq!(classify(&decoded), KeyClass::Ingest);
+    }
+}

@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # Same commands as local (README, CONTRIBUTING). `test-hooks` must be on, or the fault-injection
+      # test targets (required-features) are skipped without a sign. Ignored tests need docker or AWS (e2e).
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --features floe/test-hooks -- -D warnings
+      - run: cargo test --workspace --features floe/test-hooks
+
+  e2e-local:
+    name: e2e local (RustFS + iceberg REST)
+    # Manual only: needs docker and uv; not run on every push.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Start RustFS and the REST catalog
+        run: |
+          docker compose -f crates/floe/docker-compose.yml up -d
+          sleep 5
+          curl -s -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse
+      - name: Local E2E and pyiceberg verify
+        run: scripts/e2e-local.sh
