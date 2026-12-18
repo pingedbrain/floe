@@ -4,7 +4,7 @@ Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
 
 S3 (CloudTrail logs) → S3 notification (`AWSLogs/`) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 
-Status: this configuration has been validated (`terraform fmt`, `terraform validate`). It has **not** been applied in AWS since the alarm and the redrive procedure were added, so the alarm has not been exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
+Status: validated (`terraform fmt`, `terraform validate`) and applied only in ephemeral AWS runs, where the DLQ alarm and the redrive procedure were exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
 
 Resource names use the `name_prefix` variable (default `floe-e2e-`). The Glue database is `floe_e2e` (Glue does not accept dashes). Every resource carries `purpose=<purpose_tag>` (default `floe-e2e`). The Glue database name is the `glue_database` variable (default `floe_e2e`).
 

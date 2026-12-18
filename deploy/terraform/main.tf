@@ -318,7 +318,7 @@ resource "aws_lambda_function" "ingest" {
       FLOE_CATALOG      = "glue"
       FLOE_WAREHOUSE    = "s3://${aws_s3_bucket.warehouse.id}/warehouse"
       FLOE_NAMESPACE    = local.glue_database
-      FLOE_TABLE        = "cloudtrail"
+      FLOE_TABLE        = var.table_name
       FLOE_LEDGER       = "dynamodb"
       FLOE_LEDGER_TABLE = aws_dynamodb_table.ledger.name
     }
