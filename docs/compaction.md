@@ -90,7 +90,7 @@ Expiración de snapshots con el optimizer de retención de Glue (no está en Ter
 ```bash
 aws glue create-table-optimizer \
   --catalog-id 123456789012 \
-  --database-name floe_e2e \
+  --database-name floe \
   --table-name cloudtrail \
   --table-optimizer-configuration '{"roleArn":"arn:aws:iam::123456789012:role/my-optimizer-role","enabled":true,"retentionConfiguration":{"icebergConfiguration":{"snapshotRetentionPeriodInDays":7,"numberOfSnapshotsToRetain":3,"cleanExpiredFiles":true}}}' \
   --type retention

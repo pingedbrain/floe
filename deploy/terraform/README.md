@@ -6,7 +6,7 @@ Source bucket (created, or yours: see below) → object events (S3 notification,
 
 Status: validated (`terraform fmt`, `terraform validate`) and applied only in ephemeral AWS runs, where the DLQ alarm and the redrive procedure were exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
 
-Resource names use the `name_prefix` variable (default `floe-e2e-`). The Glue database is `floe_e2e` (Glue does not accept dashes). Every resource carries `purpose=<purpose_tag>` (default `floe-e2e`). The Glue database name is the `glue_database` variable (default `floe_e2e`).
+Resource names use the `name_prefix` variable (default `floe-`). The Glue database name is the `glue_database` variable (default `floe`). Every resource carries `purpose=<purpose_tag>` (default `floe`). Changing these defaults recreates resources: set the old values explicitly if you rely on them.
 
 ## Prerequisites
 
@@ -80,9 +80,9 @@ Off by default. When on, EventBridge Scheduler runs Athena statements through an
 
 | Job | Default schedule (UTC) | Statement |
 |---|---|---|
-| `retention` | daily 03:00 | `ALTER TABLE floe_e2e.cloudtrail SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'='<snapshot_retention_s>')` |
-| `vacuum` | daily 03:30 | `VACUUM floe_e2e.cloudtrail` (expires snapshots older than the retention, removes orphan files) |
-| `optimize` | Sunday 04:00 | `OPTIMIZE floe_e2e.cloudtrail REWRITE DATA USING BIN_PACK` |
+| `retention` | daily 03:00 | `ALTER TABLE floe.cloudtrail SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'='<snapshot_retention_s>')` |
+| `vacuum` | daily 03:30 | `VACUUM floe.cloudtrail` (expires snapshots older than the retention, removes orphan files) |
+| `optimize` | Sunday 04:00 | `OPTIMIZE floe.cloudtrail REWRITE DATA USING BIN_PACK` |
 
 Variables: `snapshot_retention_s` (default 432000 = 5 days), `retention_schedule`, `vacuum_schedule`, `optimize_schedule`. The scheduler role can only start queries on the maintenance workgroup and touch the table, the warehouse prefix and `athena-results/`.
 
@@ -96,17 +96,17 @@ Status: applied and exercised in an ephemeral AWS run (2026-12-18, `floe-ops-` p
 cd deploy/terraform
 eval "$(aws configure export-credentials --profile my-profile --format env)"
 # The Iceberg table is created by the Lambda, not by Terraform: drop it first so the warehouse prefix is empty.
-aws glue delete-table --database-name floe_e2e --name cloudtrail || true
+aws glue delete-table --database-name floe --name cloudtrail || true
 terraform destroy -var create_trail=true
 ```
 
-Buckets use `force_destroy = true`, so `destroy` empties them. Verify nothing is left:
+Buckets keep their objects unless `force_destroy` is true (default false). `destroy` fails on a non-empty bucket: empty it first, or pass `-var force_destroy=true` on a throwaway stack. An existing source bucket is never destroyed. Verify nothing is left:
 
 ```bash
-aws resourcegroupstaggingapi get-resources --tag-filters Key=purpose,Values=floe-e2e --query 'ResourceTagMappingList[].ResourceARN'
+aws resourcegroupstaggingapi get-resources --tag-filters Key=purpose,Values=floe --query 'ResourceTagMappingList[].ResourceARN'
 ```
 
-Glue databases do not take tags: check `aws glue get-database --name floe_e2e` separately.
+Glue databases do not take tags: check `aws glue get-database --name floe` separately.
 
 ## Notes
 

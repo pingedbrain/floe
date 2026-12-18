@@ -65,7 +65,7 @@ resource "aws_s3_bucket_public_access_block" "logs" {
 # Iceberg warehouse (separate bucket, same account). Also receives Athena results under athena-results/.
 resource "aws_s3_bucket" "warehouse" {
   bucket        = "${var.name_prefix}warehouse-${local.account_id}-${var.region}"
-  force_destroy = true
+  force_destroy = var.force_destroy
 }
 
 resource "aws_s3_bucket_public_access_block" "warehouse" {

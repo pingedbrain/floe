@@ -91,13 +91,13 @@ terraform apply -var name_prefix=floe- -var purpose_tag=floe
 To send CloudTrail to floe, point a trail at the logs bucket (`-var create_trail=true` creates one for
 you, single region, management events). Full variable list and the destroy procedure are in
 [`deploy/terraform/README.md`](deploy/terraform/README.md). Tear down with `terraform destroy`; buckets use
-`force_destroy`, so nothing has to be emptied by hand. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda creates it, not Terraform).
+`force_destroy` (default false), so empty the buckets or pass `-var force_destroy=true` on a throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda creates it, not Terraform).
 
 Query it:
 
 ```sql
 SELECT event_time, user_identity.arn, event_name, error_code
-FROM floe_e2e.cloudtrail
+FROM floe.cloudtrail
 WHERE event_time >= current_timestamp - interval '1' day
   AND error_code IS NOT NULL
 LIMIT 100;

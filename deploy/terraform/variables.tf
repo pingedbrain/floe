@@ -1,5 +1,5 @@
 variable "region" {
-  description = "AWS region for every resource (the e2e account is pinned to us-east-2)."
+  description = "AWS region for every resource."
   type        = string
   default     = "us-east-2"
 }
@@ -7,7 +7,7 @@ variable "region" {
 variable "name_prefix" {
   description = "Prefix for every resource name. Keep it so cleanup can be checked by name."
   type        = string
-  default     = "floe-e2e-"
+  default     = "floe-"
 }
 
 variable "create_trail" {
@@ -66,7 +66,7 @@ variable "log_retention_days" {
 variable "purpose_tag" {
   description = "Value of the purpose tag on every resource (cleanup is checked by this tag)."
   type        = string
-  default     = "floe-e2e"
+  default     = "floe"
 }
 
 variable "alarm_sns_topic_arn" {
@@ -78,7 +78,7 @@ variable "alarm_sns_topic_arn" {
 variable "glue_database" {
   description = "Glue database name (underscores, no dashes)."
   type        = string
-  default     = "floe_e2e"
+  default     = "floe"
 }
 
 variable "table_name" {

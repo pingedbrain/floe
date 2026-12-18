@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Terraform defaults: `name_prefix` `floe-` (was `floe-e2e-`), `purpose_tag` `floe` (was `floe-e2e`), `glue_database` `floe` (was `floe_e2e`). Changing a default recreates the resources it names: if you rely on the old values, set them explicitly.
+- Terraform `force_destroy` (default false) replaces the hardcoded `true` on the logs and warehouse buckets, so `destroy` no longer deletes a bucket's data unless you ask for it. An existing source bucket is never managed or destroyed.
 - Ledger key is `sha256(bucket|key|etag)` instead of `sha256(bucket|key|sequencer)`, so a live notification and a backfill of the same object share one entry. The ETag is normalised (surrounding quotes stripped) in one place. Upgrade effect: entries written by 0.1.0 use the old key. Replaying or backfilling an object ingested by 0.1.0 is then protected only by the deterministic Parquet path (same bucket, key and ETag give the same file, which the commit recognises as already referenced), and not after `OPTIMIZE` has rewritten that file. Expect duplicates from such a replay after `OPTIMIZE`.
 - The S3 notification no longer needs a `sequencer` field.
 - Superseded messages (GET returns 412) leave their ledger entry pending and are still acked. Completing them made `A -> B -> A` drop the final `A`.
