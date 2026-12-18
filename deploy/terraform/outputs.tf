@@ -1,5 +1,6 @@
 output "logs_bucket" {
-  value = aws_s3_bucket.logs.id
+  description = "Source bucket: the one floe creates, or the existing source_bucket."
+  value       = local.source_bucket_name
 }
 
 output "warehouse_bucket" {
@@ -10,8 +11,18 @@ output "queue_url" {
   value = aws_sqs_queue.ingest.id
 }
 
+output "backfill_queue_url" {
+  description = "Send `floe backfill` here (its --queue-url)."
+  value       = aws_sqs_queue.backfill.id
+}
+
 output "dlq_url" {
   value = aws_sqs_queue.dlq.id
+}
+
+output "dlq_redrive_note" {
+  description = "Both ingest and backfill messages fail into this DLQ. Redrive with the command in README.md."
+  value       = "aws sqs start-message-move-task --source-arn <dlq-arn> --destination-arn <ingest-or-backfill-queue-arn>  (see deploy/terraform/README.md)"
 }
 
 output "ledger_table" {
@@ -24,6 +35,22 @@ output "glue_database" {
 
 output "lambda_name" {
   value = aws_lambda_function.ingest.function_name
+}
+
+output "lambda_role_arn" {
+  description = "Principal for the source bucket policy when the bucket is in another account."
+  value       = aws_iam_role.lambda.arn
+}
+
+output "source_bucket_policy_statement" {
+  description = "Paste into the bucket policy of a source bucket owned by another account (not tested across real accounts)."
+  value = jsonencode({
+    Sid       = "FloeReadCloudTrail"
+    Effect    = "Allow"
+    Principal = { AWS = aws_iam_role.lambda.arn }
+    Action    = ["s3:GetObject"]
+    Resource  = "${local.source_bucket_arn}/${var.source_prefix}*"
+  })
 }
 
 output "log_group" {

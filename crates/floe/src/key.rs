@@ -74,6 +74,36 @@ mod tests {
     }
 
     #[test]
+    fn organization_trail_file_is_ingested() {
+        let key = "AWSLogs/o-exampleorg/123456789012/CloudTrail/us-east-1/2026/12/17/x.json.gz";
+        assert_eq!(classify(key), KeyClass::Ingest);
+    }
+
+    #[test]
+    fn organization_trail_digest_and_insight_are_skipped() {
+        let base = "AWSLogs/o-exampleorg/123456789012";
+        assert_eq!(
+            classify(&format!(
+                "{base}/CloudTrail-Digest/us-east-1/2026/12/17/x.json.gz"
+            )),
+            KeyClass::SkipDigest
+        );
+        assert_eq!(
+            classify(&format!(
+                "{base}/CloudTrail-Insight/us-east-1/2026/12/17/x.json.gz"
+            )),
+            KeyClass::SkipInsight
+        );
+    }
+
+    #[test]
+    fn organization_account_folder_named_cloudtrail_is_not_a_segment_match() {
+        // The org id or an account can never be read as the CloudTrail segment.
+        let key = "AWSLogs/o-exampleorg/CloudTrail-Backup/x.json.gz";
+        assert_eq!(classify(key), KeyClass::SkipOther);
+    }
+
+    #[test]
     fn key_is_decoded_before_classifying_and_fetching() {
         let raw = format!("{PREFIX}/CloudTrail/us-east-1/2026/12/17/a+b%3Ac.json.gz");
         let decoded = decode_key(&raw);

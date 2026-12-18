@@ -2,7 +2,7 @@
 
 Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
 
-S3 (CloudTrail logs) → S3 notification (`AWSLogs/`) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
+Source bucket (created, or yours: see below) → object events (S3 notification, SNS or EventBridge) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 
 Status: validated (`terraform fmt`, `terraform validate`) and applied only in ephemeral AWS runs, where the DLQ alarm and the redrive procedure were exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
 
@@ -23,6 +23,35 @@ terraform apply -var create_trail=true   # create_trail=false: no CloudTrail tra
 ```
 
 The state is local (`terraform.tfstate`, gitignored). Do not commit it.
+
+## Existing source bucket
+
+Set `source_bucket` to read CloudTrail logs from a bucket you already have. floe then never creates, changes or destroys that bucket. Choose how its object events reach the queue with `source_events` (required with `source_bucket`, rejected without it):
+
+| `source_events` | What Terraform does to the bucket | Requirements |
+|---|---|---|
+| `sns` | Nothing. Subscribes the queue to `source_sns_topic_arn` with raw message delivery. | The bucket's notifications already go to that topic. The topic policy must let the queue's account subscribe. |
+| `eventbridge` | Nothing to the notifications. Adds an EventBridge rule on the bucket and `source_prefix`. | Same account. EventBridge must be enabled on the bucket (below). |
+| `s3` | **Replaces every notification on the bucket** with the one floe needs. | Same account. Only if floe should own the bucket's notifications. |
+
+Enabling EventBridge on the bucket without dropping its notifications: in the console, open the bucket's Properties, Amazon EventBridge, Edit, and turn on "Send notifications to Amazon EventBridge". With the CLI, `put-bucket-notification-configuration` replaces the whole configuration, so read it first and keep every existing entry:
+
+```bash
+aws s3api get-bucket-notification-configuration --bucket my-logs > notif.json
+# add "EventBridgeConfiguration": {} to notif.json and keep every other key as it is
+aws s3api put-bucket-notification-configuration --bucket my-logs --notification-configuration file://notif.json
+```
+
+The same-account rule for `eventbridge` and `s3` is not checked at plan time: the module does not know the bucket's owner. An EventBridge rule on a bucket in another account never fires.
+
+Other options for an existing bucket:
+- `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account needs a key policy that allows the `lambda_role_arn` output to decrypt.
+- `source_prefix` (default `AWSLogs/`): used by the notification filter, the EventBridge pattern and the IAM read policy. Organization trails live under the same prefix as `AWSLogs/<org-id>/<account>/CloudTrail/...`.
+- Another account: the Lambda role also needs read access through the owner's bucket policy. `terraform output -raw source_bucket_policy_statement` prints the statement to add. The cross-account path (bucket policy, KMS and SNS subscribe) is written from the AWS documentation and has not been tested across real accounts.
+
+## Backfill queue
+
+`backfill_queue_url` is a second queue for `floe backfill` (see the root README). It feeds the same Lambda with its own event source mapping capped at 2 Lambdas, so a backfill cannot take all the writers from live ingestion. It shares the DLQ. Redrive is the same as for the ingest queue.
 
 ## Alarm on the DLQ
 

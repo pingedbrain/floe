@@ -11,9 +11,13 @@ variable "name_prefix" {
 }
 
 variable "create_trail" {
-  description = "Create a single-region CloudTrail trail (management events) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails."
+  description = "Create a single-region CloudTrail trail (management events) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails. Needs a bucket floe creates (source_bucket = null)."
   type        = bool
   default     = false
+  validation {
+    condition     = !var.create_trail || var.source_bucket == null
+    error_message = "create_trail needs the bucket floe creates: unset source_bucket, or point your own trail at it."
+  }
 }
 
 variable "lambda_zip_path" {
@@ -111,4 +115,48 @@ variable "optimize_schedule" {
   description = "EventBridge Scheduler expression for the weekly OPTIMIZE ... REWRITE DATA USING BIN_PACK."
   type        = string
   default     = "cron(0 4 ? * SUN *)"
+}
+
+variable "source_bucket" {
+  description = "Existing bucket that receives the CloudTrail logs. Null = floe creates one. floe never changes or destroys an existing bucket; source_events says how its events reach the queue."
+  type        = string
+  default     = null
+}
+
+variable "source_events" {
+  description = "How object events reach the queue. Required with source_bucket, must be unset without it. sns: subscribe to source_sns_topic_arn (raw delivery). eventbridge: EventBridge rule on the bucket (same account; enable EventBridge on the bucket first, see README). s3: Terraform owns the bucket's notification configuration and REPLACES every notification on an existing bucket."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.source_bucket == null ? var.source_events == null : try(contains(["sns", "eventbridge", "s3"], var.source_events), false)
+    error_message = "With source_bucket, set source_events to sns, eventbridge or s3. Without it, leave source_events unset."
+  }
+}
+
+variable "source_sns_topic_arn" {
+  description = "SNS topic that receives the bucket's notifications. Required with source_events = sns, must be unset otherwise."
+  type        = string
+  default     = null
+  validation {
+    condition     = (var.source_events == "sns") == (var.source_sns_topic_arn != null)
+    error_message = "source_sns_topic_arn is required with source_events = \"sns\" and must be unset otherwise."
+  }
+}
+
+variable "source_prefix" {
+  description = "Key prefix of the CloudTrail objects: used in the notification filter, the EventBridge pattern and the IAM read policy. Organization trails are AWSLogs/<org-id>/... under the same prefix."
+  type        = string
+  default     = "AWSLogs/"
+}
+
+variable "source_kms_key_arn" {
+  description = "KMS key that encrypts the source objects. Null = none. The Lambda role gets kms:Decrypt on this key only. For a key in another account, its key policy must allow the lambda_role_arn output to decrypt."
+  type        = string
+  default     = null
+}
+
+variable "force_destroy" {
+  description = "Let terraform destroy delete the logs and warehouse buckets when they hold objects. Off by default: enable it only for throwaway stacks."
+  type        = bool
+  default     = false
 }

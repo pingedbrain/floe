@@ -32,6 +32,19 @@ pub struct Object {
     pub etag: String,
 }
 
+/// EventBridge "Object Created" detail. Unlike S3 notifications, its key is not URL-encoded.
+#[derive(Debug, Deserialize)]
+pub struct EventBridgeDetail {
+    pub bucket: Bucket,
+    pub object: EventBridgeObject,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventBridgeObject {
+    pub key: String,
+    pub etag: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Notification {
@@ -39,23 +52,55 @@ struct Notification {
     records: Option<Vec<S3Record>>,
     #[serde(default)]
     event: Option<String>,
+    #[serde(default, rename = "detail-type")]
+    detail_type: Option<String>,
+    #[serde(default, rename = "detail")]
+    detail: Option<EventBridgeDetail>,
+}
+
+/// One object to ingest, with the key already decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRef {
+    pub bucket: String,
+    pub key: String,
+    pub etag: String,
 }
 
 #[derive(Debug)]
 pub enum Plan {
     /// `s3:TestEvent` from bucket notification setup: nothing to do.
     Ack,
-    Records(Vec<S3Record>),
+    Objects(Vec<ObjectRef>),
 }
 
-/// What a message body asks for. Err = invalid body, the message fails.
+/// What a message body asks for. Accepts an S3 notification (SQS, or SNS with raw delivery) or an
+/// EventBridge "Object Created" event. Err = invalid body, the message fails.
 pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
     let note: Notification = serde_json::from_str(body)?;
     if note.event.as_deref() == Some("s3:TestEvent") {
         return Ok(Plan::Ack);
     }
+    if note.detail_type.as_deref() == Some("Object Created") {
+        let detail = note
+            .detail
+            .ok_or_else(|| serde::de::Error::custom("EventBridge event has no detail"))?;
+        return Ok(Plan::Objects(vec![ObjectRef {
+            bucket: detail.bucket.name,
+            key: detail.object.key,
+            etag: detail.object.etag,
+        }]));
+    }
     match note.records {
-        Some(records) => Ok(Plan::Records(records)),
+        Some(records) => Ok(Plan::Objects(
+            records
+                .into_iter()
+                .map(|r| ObjectRef {
+                    bucket: r.s3.bucket.name,
+                    key: decode_key(&r.s3.object.key),
+                    etag: r.s3.object.etag,
+                })
+                .collect(),
+        )),
         None => Err(serde::de::Error::custom("body has no Records")),
     }
 }
@@ -121,18 +166,18 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
     // All records are attempted, even after one fails. A message fails if any record did.
     for (i, message) in event.records.iter().enumerate() {
         let body = message.body.as_deref().unwrap_or_default();
-        let records = match plan(body) {
+        let objects = match plan(body) {
             Ok(Plan::Ack) => continue,
-            Ok(Plan::Records(records)) => records,
+            Ok(Plan::Objects(objects)) => objects,
             Err(e) => {
                 eprintln!("invalid message body: {e}");
                 failed[i] = true;
                 continue;
             }
         };
-        for record in records {
-            let key = decode_key(&record.s3.object.key);
-            if let Some(reason) = skip_reason(classify(&key)) {
+        for object in objects {
+            let key = &object.key;
+            if let Some(reason) = skip_reason(classify(key)) {
                 counts.push(Count {
                     name: "SkippedObjects",
                     reason,
@@ -150,9 +195,7 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
                     }
                 },
             };
-            let object = &record.s3.object;
-            let bucket = &record.s3.bucket.name;
-            match prepare_object(deps, l, bucket, &key, &object.etag).await {
+            match prepare_object(deps, l, &object.bucket, key, &object.etag).await {
                 Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
                     name: "DuplicateObjects",
                     reason: reason.as_str(),
@@ -289,12 +332,86 @@ mod tests {
 
     #[test]
     fn records_are_planned_with_bucket_key_and_etag_without_sequencer() {
-        let Ok(Plan::Records(records)) = plan(RECORD_BODY) else {
-            panic!("expected records");
+        let Ok(Plan::Objects(objects)) = plan(RECORD_BODY) else {
+            panic!("expected objects");
         };
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].s3.bucket.name, "logs");
-        assert_eq!(records[0].s3.object.key, "AWSLogs/1/CloudTrail/x.json.gz");
-        assert_eq!(records[0].s3.object.etag, "e1");
+        assert_eq!(
+            objects,
+            vec![ObjectRef {
+                bucket: "logs".into(),
+                key: "AWSLogs/1/CloudTrail/x.json.gz".into(),
+                etag: "e1".into(),
+            }]
+        );
+    }
+
+    fn planned_key(body: &str) -> String {
+        let Ok(Plan::Objects(objects)) = plan(body) else {
+            panic!("expected objects");
+        };
+        objects[0].key.clone()
+    }
+
+    fn s3_body_with_key(key: &str) -> String {
+        format!(
+            r#"{{"Records":[{{"eventSource":"aws:s3","s3":{{"bucket":{{"name":"logs"}},
+            "object":{{"key":"{key}","eTag":"e1"}}}}}}]}}"#
+        )
+    }
+
+    fn eventbridge_body_with_key(key: &str) -> String {
+        format!(
+            r#"{{"version":"0","detail-type":"Object Created","source":"aws.s3",
+            "detail":{{"version":"0","bucket":{{"name":"logs"}},
+            "object":{{"key":"{key}","etag":"e1"}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn s3_notification_key_is_url_decoded() {
+        // S3 encodes '+' as a space and '%XX' bytes; the literal '+' and '%' come back as %2B and %25.
+        assert_eq!(
+            planned_key(&s3_body_with_key(
+                "AWSLogs/1/CloudTrail/a+b%3Ac%252.json.gz"
+            )),
+            "AWSLogs/1/CloudTrail/a b:c%2.json.gz"
+        );
+    }
+
+    #[test]
+    fn eventbridge_key_is_not_url_decoded() {
+        // EventBridge carries the key as it is: a '+' or '%' in the name is literal.
+        assert_eq!(
+            planned_key(&eventbridge_body_with_key(
+                "AWSLogs/1/CloudTrail/a+b%3Ac.json.gz"
+            )),
+            "AWSLogs/1/CloudTrail/a+b%3Ac.json.gz"
+        );
+    }
+
+    #[test]
+    fn eventbridge_object_created_is_planned_with_bucket_and_etag() {
+        let Ok(Plan::Objects(objects)) = plan(&eventbridge_body_with_key("AWSLogs/1/x.json.gz"))
+        else {
+            panic!("expected objects");
+        };
+        assert_eq!(
+            objects,
+            vec![ObjectRef {
+                bucket: "logs".into(),
+                key: "AWSLogs/1/x.json.gz".into(),
+                etag: "e1".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn eventbridge_event_without_detail_is_a_message_failure() {
+        assert!(plan(r#"{"detail-type":"Object Created","source":"aws.s3"}"#).is_err());
+    }
+
+    #[test]
+    fn other_eventbridge_detail_types_are_message_failures() {
+        assert!(plan(r#"{"detail-type":"Object Deleted","detail":{}}"#).is_err());
     }
 }

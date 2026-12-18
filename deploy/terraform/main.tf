@@ -28,20 +28,34 @@ locals {
   fn_name            = "${var.name_prefix}ingest"
   # Known before the trail exists, so the bucket policy can reference it without a dependency cycle.
   trail_arn = "arn:${local.partition}:cloudtrail:${var.region}:${local.account_id}:trail/${var.name_prefix}trail"
+
+  # Source bucket: created by this stack, or an existing one that this stack only reads.
+  create_bucket      = var.source_bucket == null
+  source_bucket_name = coalesce(var.source_bucket, one(aws_s3_bucket.logs[*].id))
+  source_bucket_arn  = coalesce(one(aws_s3_bucket.logs[*].arn), "arn:${local.partition}:s3:::${var.source_bucket == null ? "" : var.source_bucket}")
+
+  # Which mechanism delivers the object events. A created bucket always uses S3 notifications.
+  # aws_s3_bucket_notification REPLACES every notification on a bucket, so it is only managed here
+  # when this stack owns the bucket or the user picked "s3".
+  s3_notify   = local.create_bucket || var.source_events == "s3"
+  sns_mode    = var.source_events == "sns"
+  events_mode = var.source_events == "eventbridge"
 }
 
 data "aws_partition" "current" {}
 
 # ---------------------------------------------------------------- buckets
 
-# CloudTrail logs (source). force_destroy so the e2e run can always be torn down.
+# CloudTrail logs (source), only when floe creates it (source_bucket = null).
 resource "aws_s3_bucket" "logs" {
+  count         = local.create_bucket ? 1 : 0
   bucket        = "${var.name_prefix}logs-${local.account_id}-${var.region}"
-  force_destroy = true
+  force_destroy = var.force_destroy
 }
 
 resource "aws_s3_bucket_public_access_block" "logs" {
-  bucket                  = aws_s3_bucket.logs.id
+  count                   = local.create_bucket ? 1 : 0
+  bucket                  = aws_s3_bucket.logs[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -69,7 +83,7 @@ data "aws_iam_policy_document" "logs_bucket" {
   statement {
     sid       = "AWSCloudTrailAclCheck"
     actions   = ["s3:GetBucketAcl"]
-    resources = [aws_s3_bucket.logs.arn]
+    resources = [aws_s3_bucket.logs[0].arn]
     principals {
       type        = "Service"
       identifiers = ["cloudtrail.amazonaws.com"]
@@ -84,7 +98,7 @@ data "aws_iam_policy_document" "logs_bucket" {
   statement {
     sid       = "AWSCloudTrailWrite"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.logs.arn}/AWSLogs/${local.account_id}/*"]
+    resources = ["${aws_s3_bucket.logs[0].arn}/AWSLogs/${local.account_id}/*"]
     principals {
       type        = "Service"
       identifiers = ["cloudtrail.amazonaws.com"]
@@ -104,7 +118,7 @@ data "aws_iam_policy_document" "logs_bucket" {
 
 resource "aws_s3_bucket_policy" "logs" {
   count  = var.create_trail ? 1 : 0
-  bucket = aws_s3_bucket.logs.id
+  bucket = aws_s3_bucket.logs[0].id
   policy = data.aws_iam_policy_document.logs_bucket[0].json
 }
 
@@ -113,7 +127,7 @@ resource "aws_s3_bucket_policy" "logs" {
 resource "aws_cloudtrail" "this" {
   count                         = var.create_trail ? 1 : 0
   name                          = "${var.name_prefix}trail"
-  s3_bucket_name                = aws_s3_bucket.logs.id
+  s3_bucket_name                = aws_s3_bucket.logs[0].id
   is_multi_region_trail         = false
   include_global_service_events = false
   enable_log_file_validation    = false
@@ -133,7 +147,7 @@ resource "aws_sqs_queue" "dlq" {
   message_retention_seconds = 1209600
 }
 
-# Any message in the DLQ is a failed object: alarm on the first one. Not exercised in AWS yet.
+# Any message in the DLQ is a failed object: alarm on the first one.
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   alarm_name          = "${var.name_prefix}ingest-dlq-not-empty"
   alarm_description   = "floe ingest DLQ has messages: failed S3 objects. Redrive: see deploy/terraform/README.md."
@@ -160,19 +174,71 @@ resource "aws_sqs_queue" "ingest" {
   })
 }
 
+# Backfill queue: floe backfill sends synthetic notifications here. Its own event source mapping
+# caps it at 2 Lambdas, so a backfill cannot starve live ingestion. Shares the DLQ.
+resource "aws_sqs_queue" "backfill" {
+  name                       = "${var.name_prefix}backfill"
+  visibility_timeout_seconds = local.queue_visibility_s
+  message_retention_seconds  = 345600
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# One policy for every mode: only the statements for the chosen mode are rendered.
 data "aws_iam_policy_document" "queue" {
-  statement {
-    sid       = "S3Notifications"
-    actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.ingest.arn]
-    principals {
-      type        = "Service"
-      identifiers = ["s3.amazonaws.com"]
+  dynamic "statement" {
+    for_each = local.s3_notify ? [1] : []
+    content {
+      sid       = "S3Notifications"
+      actions   = ["sqs:SendMessage"]
+      resources = [aws_sqs_queue.ingest.arn]
+      principals {
+        type        = "Service"
+        identifiers = ["s3.amazonaws.com"]
+      }
+      condition {
+        test     = "ArnEquals"
+        variable = "aws:SourceArn"
+        values   = [local.source_bucket_arn]
+      }
     }
-    condition {
-      test     = "ArnEquals"
-      variable = "aws:SourceArn"
-      values   = [aws_s3_bucket.logs.arn]
+  }
+
+  dynamic "statement" {
+    for_each = local.sns_mode ? [1] : []
+    content {
+      sid       = "SnsSubscription"
+      actions   = ["sqs:SendMessage"]
+      resources = [aws_sqs_queue.ingest.arn]
+      principals {
+        type        = "Service"
+        identifiers = ["sns.amazonaws.com"]
+      }
+      condition {
+        test     = "ArnEquals"
+        variable = "aws:SourceArn"
+        values   = [var.source_sns_topic_arn]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.events_mode ? [1] : []
+    content {
+      sid       = "EventBridgeRule"
+      actions   = ["sqs:SendMessage"]
+      resources = [aws_sqs_queue.ingest.arn]
+      principals {
+        type        = "Service"
+        identifiers = ["events.amazonaws.com"]
+      }
+      condition {
+        test     = "ArnEquals"
+        variable = "aws:SourceArn"
+        values   = [aws_cloudwatch_event_rule.source[0].arn]
+      }
     }
   }
 }
@@ -182,14 +248,48 @@ resource "aws_sqs_queue_policy" "ingest" {
   policy    = data.aws_iam_policy_document.queue.json
 }
 
-resource "aws_s3_bucket_notification" "logs" {
-  bucket = aws_s3_bucket.logs.id
+# Created bucket, or an existing one with source_events = "s3": Terraform owns its notifications.
+resource "aws_s3_bucket_notification" "source" {
+  count  = local.s3_notify ? 1 : 0
+  bucket = local.source_bucket_name
   queue {
     queue_arn     = aws_sqs_queue.ingest.arn
     events        = ["s3:ObjectCreated:*"]
-    filter_prefix = "AWSLogs/"
+    filter_prefix = var.source_prefix
   }
   depends_on = [aws_sqs_queue_policy.ingest]
+}
+
+# Existing bucket, source_events = "sns": the bucket's notifications go to a topic you own, and
+# that topic delivers the raw S3 notification to the queue. The bucket is not touched.
+resource "aws_sns_topic_subscription" "source" {
+  count                = local.sns_mode ? 1 : 0
+  topic_arn            = var.source_sns_topic_arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.ingest.arn
+  raw_message_delivery = true
+  depends_on           = [aws_sqs_queue_policy.ingest]
+}
+
+# Existing bucket, source_events = "eventbridge": an EventBridge rule on the bucket and prefix.
+# The bucket's notifications are not touched, but EventBridge must be enabled on the bucket (README).
+resource "aws_cloudwatch_event_rule" "source" {
+  count = local.events_mode ? 1 : 0
+  name  = "${var.name_prefix}ingest-source"
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["Object Created"]
+    detail = {
+      bucket = { name = [var.source_bucket] }
+      object = { key = [{ prefix = var.source_prefix }] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "source" {
+  count = local.events_mode ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.source[0].name
+  arn   = aws_sqs_queue.ingest.arn
 }
 
 # ---------------------------------------------------------------- ledger
@@ -246,13 +346,24 @@ data "aws_iam_policy_document" "lambda" {
   statement {
     sid       = "ReadQueue"
     actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
-    resources = [aws_sqs_queue.ingest.arn]
+    resources = [aws_sqs_queue.ingest.arn, aws_sqs_queue.backfill.arn]
   }
 
+  # Source objects. For an existing bucket in another account this must be paired with a bucket
+  # policy in that account (output source_bucket_policy_statement).
   statement {
     sid       = "ReadSourceObjects"
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.logs.arn}/AWSLogs/*"]
+    resources = ["${local.source_bucket_arn}/${var.source_prefix}*"]
+  }
+
+  dynamic "statement" {
+    for_each = var.source_kms_key_arn == null ? [] : [1]
+    content {
+      sid       = "ReadSourceKey"
+      actions   = ["kms:Decrypt"]
+      resources = [var.source_kms_key_arn]
+    }
   }
 
   statement {
@@ -337,6 +448,19 @@ resource "aws_lambda_event_source_mapping" "ingest" {
   # Few writers on one table: commit contention, not throughput, is the limit (docs/benchmark.md).
   scaling_config {
     maximum_concurrency = var.max_concurrency
+  }
+}
+
+# Backfill: the same Lambda, capped at the AWS minimum of 2 so a backfill cannot take all writers.
+resource "aws_lambda_event_source_mapping" "backfill" {
+  event_source_arn                   = aws_sqs_queue.backfill.arn
+  function_name                      = aws_lambda_function.ingest.arn
+  batch_size                         = var.batch_size
+  maximum_batching_window_in_seconds = var.batch_window_s
+  function_response_types            = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
   }
 }
 
