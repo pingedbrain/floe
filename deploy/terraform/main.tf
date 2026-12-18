@@ -338,3 +338,133 @@ resource "aws_lambda_event_source_mapping" "ingest" {
     maximum_concurrency = var.max_concurrency
   }
 }
+
+# ---------------------------------------------------------------- maintenance (Athena, scheduled)
+
+# Snapshot expiration and orphan removal run as Athena queries on a schedule. floe creates the Iceberg
+# table at runtime, so a Glue table optimizer cannot be declared here (see docs/compaction.md).
+resource "aws_athena_workgroup" "maintenance" {
+  count         = var.maintenance_enabled ? 1 : 0
+  name          = "${var.name_prefix}maintenance"
+  force_destroy = true
+
+  configuration {
+    enforce_workgroup_configuration = true
+    engine_version {
+      selected_engine_version = "Athena engine version 3"
+    }
+    result_configuration {
+      output_location = "s3://${aws_s3_bucket.warehouse.id}/athena-results/"
+    }
+  }
+}
+
+data "aws_iam_policy_document" "assume_scheduler" {
+  count = var.maintenance_enabled ? 1 : 0
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "scheduler" {
+  count              = var.maintenance_enabled ? 1 : 0
+  name               = "${var.name_prefix}maintenance"
+  assume_role_policy = data.aws_iam_policy_document.assume_scheduler[0].json
+}
+
+data "aws_iam_policy_document" "scheduler" {
+  count = var.maintenance_enabled ? 1 : 0
+
+  statement {
+    sid       = "AthenaStart"
+    actions   = ["athena:StartQueryExecution", "athena:GetQueryExecution"]
+    resources = [aws_athena_workgroup.maintenance[0].arn]
+  }
+
+  # Athena runs the maintenance statement with the caller's identity, so it needs the table.
+  statement {
+    sid = "GlueTable"
+    actions = [
+      "glue:GetDatabase",
+      "glue:GetTable",
+      "glue:UpdateTable",
+    ]
+    resources = [
+      "arn:${local.partition}:glue:${var.region}:${local.account_id}:catalog",
+      aws_glue_catalog_database.floe.arn,
+      "arn:${local.partition}:glue:${var.region}:${local.account_id}:table/${local.glue_database}/${var.table_name}",
+    ]
+  }
+
+  statement {
+    sid       = "WarehouseData"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.warehouse.arn}/warehouse/*"]
+  }
+
+  statement {
+    sid       = "WarehouseList"
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.warehouse.arn]
+  }
+
+  statement {
+    sid       = "AthenaResults"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
+    resources = ["${aws_s3_bucket.warehouse.arn}/athena-results/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "scheduler" {
+  count  = var.maintenance_enabled ? 1 : 0
+  name   = "${var.name_prefix}maintenance"
+  role   = aws_iam_role.scheduler[0].id
+  policy = data.aws_iam_policy_document.scheduler[0].json
+}
+
+locals {
+  maintenance_table = "${local.glue_database}.${var.table_name}"
+  # Retention is a table property read by VACUUM; set it right before each VACUUM.
+  maintenance_jobs = var.maintenance_enabled ? {
+    retention = {
+      schedule = var.retention_schedule
+      sql      = "ALTER TABLE ${local.maintenance_table} SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'='${var.snapshot_retention_s}')"
+    }
+    vacuum = {
+      schedule = var.vacuum_schedule
+      sql      = "VACUUM ${local.maintenance_table}"
+    }
+    optimize = {
+      schedule = var.optimize_schedule
+      sql      = "OPTIMIZE ${local.maintenance_table} REWRITE DATA USING BIN_PACK"
+    }
+  } : {}
+}
+
+resource "aws_scheduler_schedule" "maintenance" {
+  for_each                     = local.maintenance_jobs
+  name                         = "${var.name_prefix}maintenance-${each.key}"
+  schedule_expression          = each.value.schedule
+  schedule_expression_timezone = "UTC"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = "arn:${local.partition}:scheduler:::aws-sdk:athena:startQueryExecution"
+    role_arn = aws_iam_role.scheduler[0].arn
+    input = jsonencode({
+      QueryString           = each.value.sql
+      WorkGroup             = aws_athena_workgroup.maintenance[0].name
+      QueryExecutionContext = { Database = local.glue_database }
+    })
+    retry_policy {
+      maximum_retry_attempts = 0
+    }
+  }
+}

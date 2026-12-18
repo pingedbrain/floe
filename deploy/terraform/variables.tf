@@ -81,3 +81,39 @@ variable "glue_database" {
   type        = string
   default     = "floe_e2e"
 }
+
+variable "table_name" {
+  description = "Iceberg table name the Lambda creates (FLOE_TABLE)."
+  type        = string
+  default     = "cloudtrail"
+}
+
+variable "maintenance_enabled" {
+  description = "Create the scheduled Athena maintenance (retention, VACUUM, weekly OPTIMIZE). Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "snapshot_retention_s" {
+  description = "vacuum_max_snapshot_age_seconds: snapshots older than this are expired by VACUUM. Athena default is 5 days."
+  type        = number
+  default     = 432000
+}
+
+variable "retention_schedule" {
+  description = "EventBridge Scheduler expression for the retention ALTER TABLE."
+  type        = string
+  default     = "cron(0 3 * * ? *)"
+}
+
+variable "vacuum_schedule" {
+  description = "EventBridge Scheduler expression for VACUUM (after the retention job)."
+  type        = string
+  default     = "cron(30 3 * * ? *)"
+}
+
+variable "optimize_schedule" {
+  description = "EventBridge Scheduler expression for the weekly OPTIMIZE ... REWRITE DATA USING BIN_PACK."
+  type        = string
+  default     = "cron(0 4 ? * SUN *)"
+}

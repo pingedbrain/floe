@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Terraform: optional scheduled Athena maintenance (`maintenance_enabled`, off by default): retention property, daily `VACUUM`, weekly `OPTIMIZE ... REWRITE DATA USING BIN_PACK`. Exercised in one ephemeral AWS run.
+
+### Known limits (new)
+
+- Replay after `OPTIMIZE` with an expired ledger entry duplicates rows. See the README Limits.
+- Overwriting a failed object and then redriving its message ingests it twice. See `deploy/terraform/README.md`.
+
 ## [0.1.0] - 2026-12-18
 
 First public, pre-release version. Not yet production-tested beyond the local and sandbox runs in

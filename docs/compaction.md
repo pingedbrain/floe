@@ -15,6 +15,36 @@ Cada snapshot también suma metadata (manifest list, manifests). Sin expirar sna
 
 ## Opción 1: Athena (sin cluster)
 
+Implementada en Terraform detrás de `maintenance_enabled` (ver `deploy/terraform/README.md`): EventBridge Scheduler ejecuta `ALTER TABLE ... SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'=...)`, luego `VACUUM` diario y `OPTIMIZE ... REWRITE DATA USING BIN_PACK` semanal.
+
+Por qué no hace falta tocar Rust: la retención se fija con `ALTER TABLE` después de que el Lambda crea la tabla. Verificado en AWS con una tabla creada por iceberg-rust: Athena aceptó la propiedad y la guardó en el metadata como `history.expire.max-snapshot-age-ms` (600000 para el test). Los commits de floe siguieron funcionando después.
+
+### Resultados del test efímero (2026-12-18, us-east-2)
+
+Setup: Lambda arm64 de este commit, `batch_size=100`, batch window 30 s. 36 objetos pequeños (14401 registros) subidos uno por uno cada 35 s, así que cada objeto fue un commit y un snapshot. Retención de test 600 s.
+
+| Momento | Snapshots | Archivos de datos | Filas | Eventos distintos |
+|---|---|---|---|---|
+| Tras la carga | 36 | 36 (2,995,063 bytes) | 14401 | 14401 |
+| Tras `VACUUM` (scheduler) | 1 | 36 | 14401 | 14401 |
+| Tras `OPTIMIZE` (scheduler) | 2 | 1 (829,163 bytes) | 14401 | 14401 |
+
+Commit (`BatchCommitMs`, EMF): antes de mantenimiento p50 570 ms, n=38, max 722 ms. Después: n=3, p50 791 ms. La muestra posterior es demasiado chica para concluir nada.
+
+Replay del mismo mensaje de S3 (mismo sequencer; el ledger usa `sha256(bucket|key|sequencer)`, así que volver a subir el objeto no prueba el ledger):
+
+| Caso | Resultado | Filas (total / distintas) |
+|---|---|---|
+| Sin OPTIMIZE, ledger intacto | sin cambio | 14401 / 14401 |
+| Sin OPTIMIZE, ledger vencido (control) | sin duplicado: el path determinístico sigue referenciado | 14401 / 14401 |
+| Tras OPTIMIZE, ledger intacto | sin cambio: el ledger corta el replay | 14401 / 14401 |
+| Tras OPTIMIZE, ledger vencido | **duplicado**: 391 filas del objeto (782 en total para ese objeto) | 14792 / 14401 |
+
+**Hallazgo:** un replay con ledger vencido después de `OPTIMIZE` duplica el objeto. OPTIMIZE reescribe los archivos en paths nuevos, así que el path determinístico ya no está en la tabla y no se detecta como ya referenciado. `count(distinct event_id)` no lo muestra; hay que mirar `count(*)` o `_floe_source_key`. Esto es un gap real del diseño y queda como limitación. Fix propuesto, sin implementar: al faltar el ledger, consultar la tabla por `_floe_source_key` antes de escribir (costo: un scan por replay sin ledger), o guardar en el ledger el path comprometido y no vencerlo mientras el objeto esté en la tabla.
+
+Lo que no se rompió: la ingesta siguió funcionando después de VACUUM y OPTIMIZE (un objeto nuevo sumó sus 384 filas).
+
+
 Athena expone la compactación de Iceberg como `OPTIMIZE`:
 
 ```sql

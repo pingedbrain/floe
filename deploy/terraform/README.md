@@ -39,7 +39,25 @@ aws sqs start-message-move-task --source-arn "$DLQ_ARN" --destination-arn "$INGE
 aws sqs list-message-move-tasks --source-arn "$DLQ_ARN"   # check status
 ```
 
-Redriven objects go through the same ledger, so objects already committed are skipped as duplicates.
+Redriven objects go through the same ledger, so objects already committed are skipped as duplicates. **Caveat (found in the ephemeral run):** the ledger key includes the S3 sequencer and the Parquet name includes the ETag of the notification. If you overwrite a failed key with a valid object and then redrive the original message, the content is ingested twice: the overwrite's notification and the redriven one carry different sequencers and ETags, so neither the ledger nor the deterministic path catches it. Redrive the messages, or fix the key, not both. Details in the Limits section of the root README.
+
+Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK` about 5 minutes after the DLQ is empty.
+
+## Maintenance (optional, `maintenance_enabled = true`)
+
+Off by default. When on, EventBridge Scheduler runs Athena statements through an Athena workgroup (engine v3, results under `athena-results/` in the warehouse bucket):
+
+| Job | Default schedule (UTC) | Statement |
+|---|---|---|
+| `retention` | daily 03:00 | `ALTER TABLE floe_e2e.cloudtrail SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'='<snapshot_retention_s>')` |
+| `vacuum` | daily 03:30 | `VACUUM floe_e2e.cloudtrail` (expires snapshots older than the retention, removes orphan files) |
+| `optimize` | Sunday 04:00 | `OPTIMIZE floe_e2e.cloudtrail REWRITE DATA USING BIN_PACK` |
+
+Variables: `snapshot_retention_s` (default 432000 = 5 days), `retention_schedule`, `vacuum_schedule`, `optimize_schedule`. The scheduler role can only start queries on the maintenance workgroup and touch the table, the warehouse prefix and `athena-results/`.
+
+Caveat: after `VACUUM` or `OPTIMIZE`, time travel to expired snapshots is gone, and a file rewritten by `OPTIMIZE` is no longer referenced by the table (see `docs/compaction.md`).
+
+Status: applied and exercised in an ephemeral AWS run (2026-12-18, `floe-ops-` prefix, destroyed afterwards). Verified: the EventBridge Scheduler path starts Athena (`ALTER`, `VACUUM`, `OPTIMIZE`) on the workgroup; `VACUUM` expired 36 snapshots to 1 with rows unchanged; `OPTIMIZE` rewrote 36 data files into 1. Numbers and the replay findings are in [`docs/compaction.md`](../../docs/compaction.md).
 
 ## Destroy
 

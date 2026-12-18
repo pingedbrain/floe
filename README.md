@@ -134,8 +134,10 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
-- The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral benchmark runs. The DLQ alarm and the redrive procedure have **not** been exercised in AWS.
-- No snapshot expiration or small-file compaction yet: see [`docs/compaction.md`](docs/compaction.md).
+- The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm and the redrive procedure were exercised in one ephemeral run (alarm to `ALARM`, then `OK`).
+- Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.
+- **Duplicates after `OPTIMIZE` and ledger expiry.** A replay of an object whose ledger entry has expired (7-day TTL) after `OPTIMIZE` has rewritten its file duplicates its rows (reproduced: +391 rows for one object). Without `OPTIMIZE` the same replay adds nothing. Until a fix lands, do not run `OPTIMIZE` on a table that can still receive replays of objects older than the ledger TTL. See [`docs/compaction.md`](docs/compaction.md).
+- **Overwrite then redrive duplicates.** Overwriting a failed key with a valid object and then redriving the original message ingests the content twice (different sequencer and ETag). Redrive or fix, not both. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
 - The benchmark is one account, one region, one run per configuration.
 
 ## License
