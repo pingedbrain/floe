@@ -147,9 +147,8 @@ pub async fn prepare_object(
     bucket: &str,
     key: &str,
     etag: &str,
-    sequencer: &str,
 ) -> Result<Prepared, ProcessError> {
-    let pk = ledger_pk(bucket, key, sequencer);
+    let pk = ledger_pk(bucket, key, etag);
     let path = format!("data/{}", parquet_name(bucket, key, etag));
     let (ingested_at_us, parquet_path) = match deps.ledger.claim(&pk, now_us(), &path).await? {
         Claim::AlreadyCompleted => {
@@ -174,9 +173,10 @@ pub async fn prepare_object(
     }
     let object = match get.send().await {
         Ok(object) => object,
-        // 412: the notified version was overwritten. The overwrite has its own notification.
+        // 412: the notified version was overwritten. The entry stays pending: content that goes
+        // back to this ETag (A -> B -> A) has its own notification, and completing this one here
+        // would make that notification a duplicate and drop the final A.
         Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 412) => {
-            deps.ledger.complete(&pk).await?;
             return Ok(Prepared::Done(Outcome::Duplicate(DupReason::Superseded)));
         }
         Err(e) => return Err(ProcessError::S3(e.to_string())),
@@ -220,11 +220,9 @@ pub async fn process_object(
     bucket: &str,
     key: &str,
     etag: &str,
-    sequencer: &str,
 ) -> Result<Outcome, ProcessError> {
     let layout = deps.sink.layout().await?;
-    let (pk, files, rows) = match prepare_object(deps, layout, bucket, key, etag, sequencer).await?
-    {
+    let (pk, files, rows) = match prepare_object(deps, layout, bucket, key, etag).await? {
         Prepared::Done(out) => return Ok(out),
         Prepared::Written { pk, files, rows } => (pk, files, rows),
     };

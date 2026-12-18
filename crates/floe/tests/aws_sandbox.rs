@@ -71,7 +71,7 @@ async fn sandbox_normal_replay_and_crash_replay() {
 
     // Normal object: one claim, one Parquet file, one fast_append, complete.
     assert_eq!(
-        process_object(&deps, &bucket, &key1, &etag_a, "seq-a")
+        process_object(&deps, &bucket, &key1, &etag_a)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -86,7 +86,7 @@ async fn sandbox_normal_replay_and_crash_replay() {
         .await
         .unwrap();
     assert_eq!(
-        process_object(&deps, &bucket, &key1, &etag_a, "seq-a")
+        process_object(&deps, &bucket, &key1, &etag_a)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
@@ -96,19 +96,19 @@ async fn sandbox_normal_replay_and_crash_replay() {
     put(key2.clone()).await;
     deps.fail_after_commit = true;
     assert!(
-        process_object(&deps, &bucket, &key2, &etag_b, "seq-b")
+        process_object(&deps, &bucket, &key2, &etag_b)
             .await
             .is_err()
     );
     deps.fail_after_commit = false;
     assert_eq!(
-        process_object(&deps, &bucket, &key2, &etag_b, "seq-b")
+        process_object(&deps, &bucket, &key2, &etag_b)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyReferenced)
     );
     assert_eq!(
-        process_object(&deps, &bucket, &key2, &etag_b, "seq-b")
+        process_object(&deps, &bucket, &key2, &etag_b)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)

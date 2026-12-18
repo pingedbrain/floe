@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Ledger key is `sha256(bucket|key|etag)` instead of `sha256(bucket|key|sequencer)`, so a live notification and a backfill of the same object share one entry. The ETag is normalised (surrounding quotes stripped) in one place. Upgrade effect: entries written by 0.1.0 use the old key. Replaying or backfilling an object ingested by 0.1.0 is then protected only by the deterministic Parquet path (same bucket, key and ETag give the same file, which the commit recognises as already referenced), and not after `OPTIMIZE` has rewritten that file. Expect duplicates from such a replay after `OPTIMIZE`.
+- The S3 notification no longer needs a `sequencer` field.
+- Superseded messages (GET returns 412) leave their ledger entry pending and are still acked. Completing them made `A -> B -> A` drop the final `A`.
 - Ledger entries no longer expire. The DynamoDB TTL is disabled (set explicitly in Terraform), the claim writes no `ttl`, and `FLOE_LEDGER_TTL_DAYS` and the Terraform `ledger_ttl_days` variable are removed. Passing `ledger_ttl_days` now warns or fails as an undeclared variable; `FLOE_LEDGER_TTL_DAYS` is ignored. Storage estimate, not measured: about 100k small items per year for a typical account.
 - A notification whose object was overwritten is acked as duplicate reason `superseded` (new `DuplicateObjects` reason): the object GET is conditional on the notified ETag (`If-Match`), and no data file or commit is written. Other GET errors still fail.
 

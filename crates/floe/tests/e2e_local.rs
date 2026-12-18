@@ -94,7 +94,6 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
 
 const BUCKET: &str = "floe-test-src";
 const ETAG: &str = "etag-1";
-const SEQ: &str = "0055AED6DCD90";
 
 fn cloudtrail_key() -> String {
     format!(
@@ -169,23 +168,15 @@ async fn crash_between_parquet_and_commit_adds_exactly_one_data_file() {
     .await;
 
     deps.fail_before_commit = true;
-    assert!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .is_err()
-    );
+    assert!(process_object(&deps, BUCKET, &key, &etag).await.is_err());
     assert_eq!(table_state(&deps).await, (0, None), "nothing committed yet");
 
     deps.fail_before_commit = false;
-    let out = process_object(&deps, BUCKET, &key, &etag, SEQ)
-        .await
-        .unwrap();
+    let out = process_object(&deps, BUCKET, &key, &etag).await.unwrap();
     assert_eq!(out, Outcome::Ingested { rows: 3 });
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
     );
 }
@@ -207,17 +198,11 @@ async fn crash_between_commit_and_complete_does_not_commit_twice() {
     .await;
 
     deps.fail_after_commit = true;
-    assert!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .is_err()
-    );
+    assert!(process_object(&deps, BUCKET, &key, &etag).await.is_err());
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));
 
     deps.fail_after_commit = false;
-    let out = process_object(&deps, BUCKET, &key, &etag, SEQ)
-        .await
-        .unwrap();
+    let out = process_object(&deps, BUCKET, &key, &etag).await.unwrap();
     assert_eq!(out, Outcome::Duplicate(DupReason::AlreadyReferenced));
     assert_eq!(
         table_state(&deps).await,
@@ -242,9 +227,7 @@ async fn replay_after_completion_does_not_read_s3() {
     )
     .await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { .. }
     ));
 
@@ -257,9 +240,7 @@ async fn replay_after_completion_does_not_read_s3() {
         .await
         .unwrap();
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
     );
     assert_eq!(table_state(&deps).await.1, Some("1".into()));
@@ -275,9 +256,7 @@ async fn empty_records_completes_without_writing() {
     let etag = put_object(&deps, &key, gzip(br#"{"Records":[]}"#)).await;
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { rows: 0 }
     );
     assert_eq!(
@@ -286,9 +265,7 @@ async fn empty_records_completes_without_writing() {
         "no snapshot for an empty object"
     );
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
     );
 }
@@ -299,7 +276,7 @@ use floe::handler::{Count, handle, handle_counted};
 fn s3_record(bucket: &str, key: &str, etag: &str) -> String {
     format!(
         r#"{{"eventSource":"aws:s3","eventName":"ObjectCreated:Put",
-        "s3":{{"bucket":{{"name":"{bucket}"}},"object":{{"key":"{key}","eTag":"{etag}","sequencer":"{SEQ}"}}}}}}"#
+        "s3":{{"bucket":{{"name":"{bucket}"}},"object":{{"key":"{key}","eTag":"{etag}"}}}}}}"#
     )
 }
 
@@ -496,7 +473,7 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
     let seed = cloudtrail_key();
     let seed_etag = put_object(&deps, &seed, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &seed, &seed_etag, SEQ).await,
+        process_object(&deps, BUCKET, &seed, &seed_etag).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
@@ -529,9 +506,7 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
     }));
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { rows: 3 }
     );
     assert_eq!(
@@ -557,10 +532,10 @@ async fn deps_with_dead_s3(ledger: Arc<dyn Ledger>, namespace: &str) -> Deps {
 }
 
 /// True when the ledger still holds the object as pending (a redelivery would resume it).
-async fn still_pending(ledger: &dyn Ledger, key: &str) -> bool {
+async fn still_pending(ledger: &dyn Ledger, key: &str, etag: &str) -> bool {
     matches!(
         ledger
-            .claim(&ledger_pk(BUCKET, key, SEQ), 1, "unused")
+            .claim(&ledger_pk(BUCKET, key, etag), 1, "unused")
             .await
             .unwrap(),
         Claim::Resume { .. }
@@ -577,7 +552,7 @@ async fn transient_s3_get_error_fails_message_and_leaves_ledger_pending() {
 
     let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, ETAG))])).await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
-    assert!(still_pending(&*ledger, &key).await);
+    assert!(still_pending(&*ledger, &key, ETAG).await);
     assert_eq!(table_state(&deps).await, (0, None));
 }
 
@@ -602,7 +577,7 @@ async fn overwritten_object_old_notification_is_superseded() {
     assert_ne!(old_etag, new_etag);
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &old_etag, SEQ)
+        process_object(&deps, BUCKET, &key, &old_etag)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::Superseded)
@@ -613,12 +588,12 @@ async fn overwritten_object_old_notification_is_superseded() {
         "no snapshot and no data file"
     );
     assert!(
-        !still_pending(&*ledger, &key).await,
-        "superseded entry is completed"
+        still_pending(&*ledger, &key, &old_etag).await,
+        "superseded entry stays pending, so a later notification for the same ETag can ingest"
     );
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &new_etag, "0055AED6DCD91")
+        process_object(&deps, BUCKET, &key, &new_etag)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 50 }
@@ -645,7 +620,7 @@ async fn superseded_message_is_acked_and_counted_while_its_overwrite_ingests() {
     let new_etag = put_object(&deps, &key, gzip(&fifty_record_object())).await;
     let new_body = format!(
         r#"{{"Records":[{{"eventSource":"aws:s3","eventName":"ObjectCreated:Put",
-        "s3":{{"bucket":{{"name":"{BUCKET}"}},"object":{{"key":"{key}","eTag":"{new_etag}","sequencer":"0055AED6DCD91"}}}}}}]}}"#
+        "s3":{{"bucket":{{"name":"{BUCKET}"}},"object":{{"key":"{key}","eTag":"{new_etag}"}}}}}}]}}"#
     );
 
     let (out, counts) = handle_counted(
@@ -663,6 +638,44 @@ async fn superseded_message_is_acked_and_counted_while_its_overwrite_ingests() {
     );
     assert_eq!(table_state(&deps).await.1, Some("1".into()));
     assert_eq!(total_records(&deps).await, Some("50".into()));
+}
+
+/// A -> B -> A. The first A's notification is superseded while B is current, and B's own is
+/// superseded while A is current. The final A carries the first A's ETag, so its notification
+/// must still ingest: the superseded entry must not have been completed.
+#[tokio::test]
+#[ignore]
+async fn content_a_b_a_still_ingests_the_final_a() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let deps = deps(ledger.clone(), &ns).await;
+    let key = cloudtrail_key();
+    let a = gzip(include_bytes!(
+        "../../floe-cloudtrail/tests/fixtures/three_records.json"
+    ));
+    let etag_a = put_object(&deps, &key, a.clone()).await;
+    let etag_b = put_object(&deps, &key, gzip(&fifty_record_object())).await;
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, &etag_a).await.unwrap(),
+        Outcome::Duplicate(DupReason::Superseded)
+    );
+    assert!(still_pending(&*ledger, &key, &etag_a).await);
+
+    assert_eq!(
+        put_object(&deps, &key, a).await,
+        etag_a,
+        "same content, same ETag"
+    );
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, &etag_b).await.unwrap(),
+        Outcome::Duplicate(DupReason::Superseded)
+    );
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, &etag_a).await.unwrap(),
+        Outcome::Ingested { rows: 3 }
+    );
+    assert_eq!(table_state(&deps).await.1, Some("1".into()));
+    assert_eq!(total_records(&deps).await, Some("3".into()));
 }
 
 /// Only a 412 means superseded: a GET that fails (object missing, 404) still fails the message.
@@ -683,7 +696,7 @@ async fn missing_object_with_notification_etag_still_fails() {
     )
     .await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
-    assert!(still_pending(&*ledger, &key).await);
+    assert!(still_pending(&*ledger, &key, ETAG).await);
 }
 
 /// An empty ETag in the notification sends no If-Match condition: the object is ingested.
@@ -702,7 +715,7 @@ async fn empty_etag_sends_no_condition() {
     )
     .await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, "", SEQ).await.unwrap(),
+        process_object(&deps, BUCKET, &key, "").await.unwrap(),
         Outcome::Ingested { rows: 3 }
     );
 }
@@ -727,7 +740,7 @@ async fn commit_error_fails_message_and_leaves_ledger_pending() {
     deps.fail_before_commit = true;
     let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, &etag))])).await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
-    assert!(still_pending(&*ledger, &key).await);
+    assert!(still_pending(&*ledger, &key, ETAG).await);
     assert_eq!(table_state(&deps).await, (0, None));
 }
 
@@ -790,7 +803,7 @@ async fn warm_sink_commits_after_table_dropped_and_recreated() {
     let first = cloudtrail_key();
     let etag = put_object(&deps, &first, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &first, &etag, SEQ).await,
+        process_object(&deps, BUCKET, &first, &etag).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
@@ -805,7 +818,7 @@ async fn warm_sink_commits_after_table_dropped_and_recreated() {
     let second = cloudtrail_key();
     let etag2 = put_object(&deps, &second, gzip(fixture)).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &second, &etag2, SEQ)
+        process_object(&deps, BUCKET, &second, &etag2)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -824,7 +837,7 @@ async fn warm_sink_recreates_a_dropped_table_and_commits() {
     let first = cloudtrail_key();
     let etag = put_object(&deps, &first, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &first, &etag, SEQ).await,
+        process_object(&deps, BUCKET, &first, &etag).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
@@ -832,7 +845,7 @@ async fn warm_sink_recreates_a_dropped_table_and_commits() {
     let second = cloudtrail_key();
     let etag2 = put_object(&deps, &second, gzip(fixture)).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &second, &etag2, SEQ)
+        process_object(&deps, BUCKET, &second, &etag2)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -864,9 +877,7 @@ async fn object_with_50_records_commits_one_data_file() {
     let key = cloudtrail_key();
     let etag = put_object(&deps, &key, gzip(&fifty_record_object())).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { rows: 50 }
     );
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));
@@ -944,16 +955,14 @@ async fn object_straddling_midnight_is_one_commit_with_a_file_per_day() {
     let key = cloudtrail_key();
     let etag = put_object(&deps, &key, two_days_object()).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { rows: 2 }
     );
     assert_eq!(table_state(&deps).await, (1, Some("2".into())));
 
     let fresh_ledger = deps_with_fresh_ledger(&ns).await;
     assert_eq!(
-        process_object(&fresh_ledger, BUCKET, &key, &etag, SEQ)
+        process_object(&fresh_ledger, BUCKET, &key, &etag)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyReferenced)
@@ -1021,9 +1030,7 @@ async fn unpartitioned_table_keeps_working() {
     )
     .await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, &etag, SEQ)
-            .await
-            .unwrap(),
+        process_object(&deps, BUCKET, &key, &etag).await.unwrap(),
         Outcome::Ingested { rows: 3 }
     );
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));

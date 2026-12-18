@@ -12,14 +12,24 @@ fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
 }
 
-/// Ledger PK. The sequencer only orders events of one key, so bucket and key go in too.
-pub fn ledger_pk(bucket: &str, key: &str, sequencer: &str) -> String {
-    sha256_hex(&format!("{bucket}|{key}|{sequencer}"))
+/// ETag without the surrounding quotes. ListObjectsV2 returns it quoted, S3 notifications do not:
+/// every ETag-derived name goes through here so a live event and a backfill of one object agree.
+pub fn normalize_etag(etag: &str) -> &str {
+    etag.trim_matches('"')
+}
+
+/// Ledger PK: the object's content identity, not the event. A live notification and a backfill
+/// of the same object share one entry.
+pub fn ledger_pk(bucket: &str, key: &str, etag: &str) -> String {
+    sha256_hex(&format!("{bucket}|{key}|{}", normalize_etag(etag)))
 }
 
 /// Deterministic data file name: same bucket, key and etag always give the same name.
 pub fn parquet_name(bucket: &str, key: &str, etag: &str) -> String {
-    format!("{}.parquet", sha256_hex(&format!("{bucket}/{key}/{etag}")))
+    format!(
+        "{}.parquet",
+        sha256_hex(&format!("{bucket}/{key}/{}", normalize_etag(etag)))
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +100,7 @@ mod naming_tests {
     use super::*;
 
     #[test]
-    fn ledger_pk_is_sha256_of_bucket_key_sequencer() {
+    fn ledger_pk_is_sha256_of_bucket_key_etag() {
         assert_eq!(
             ledger_pk("b", "k", "s"),
             "0776a79adb38090e55c376501330151b0cb5d2c5b9f2f0c6d5ab23c838d22fa2"
@@ -114,6 +124,29 @@ mod naming_tests {
             first,
             "bc6316372c3904d99a7cf7e5ca9465b8340d21472524cdfc8567bbb827fffd86"
         );
+    }
+
+    #[test]
+    fn quoted_and_unquoted_etag_share_one_ledger_entry() {
+        assert_eq!(
+            ledger_pk("b", "k", "\"etag-1\""),
+            ledger_pk("b", "k", "etag-1")
+        );
+    }
+
+    #[test]
+    fn quoted_and_unquoted_etag_give_the_same_parquet_name() {
+        assert_eq!(
+            parquet_name("b", "k", "\"etag-1\""),
+            parquet_name("b", "k", "etag-1")
+        );
+    }
+
+    #[test]
+    fn normalize_etag_strips_only_surrounding_quotes() {
+        assert_eq!(normalize_etag("\"abc\""), "abc");
+        assert_eq!(normalize_etag("abc"), "abc");
+        assert_eq!(normalize_etag("\"a\"b\""), "a\"b");
     }
 
     #[test]

@@ -30,7 +30,6 @@ pub struct Object {
     pub key: String,
     #[serde(rename = "eTag")]
     pub etag: String,
-    pub sequencer: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,7 +152,7 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
             };
             let object = &record.s3.object;
             let bucket = &record.s3.bucket.name;
-            match prepare_object(deps, l, bucket, &key, &object.etag, &object.sequencer).await {
+            match prepare_object(deps, l, bucket, &key, &object.etag).await {
                 Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
                     name: "DuplicateObjects",
                     reason: reason.as_str(),
@@ -262,7 +261,7 @@ mod tests {
 
     const RECORD_BODY: &str = r#"{"Records":[{"eventSource":"aws:s3","eventName":"ObjectCreated:Put",
         "s3":{"bucket":{"name":"logs"},"object":{"key":"AWSLogs/1/CloudTrail/x.json.gz",
-        "eTag":"e1","sequencer":"0055AED6DCD90"}}}]}"#;
+        "eTag":"e1"}}}]}"#;
 
     #[test]
     fn test_event_is_acked_without_records() {
@@ -289,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn records_are_planned_with_bucket_key_etag_and_sequencer() {
+    fn records_are_planned_with_bucket_key_and_etag_without_sequencer() {
         let Ok(Plan::Records(records)) = plan(RECORD_BODY) else {
             panic!("expected records");
         };
@@ -297,6 +296,5 @@ mod tests {
         assert_eq!(records[0].s3.bucket.name, "logs");
         assert_eq!(records[0].s3.object.key, "AWSLogs/1/CloudTrail/x.json.gz");
         assert_eq!(records[0].s3.object.etag, "e1");
-        assert_eq!(records[0].s3.object.sequencer, "0055AED6DCD90");
     }
 }
