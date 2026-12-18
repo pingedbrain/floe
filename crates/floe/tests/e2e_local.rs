@@ -696,7 +696,7 @@ async fn missing_object_with_notification_etag_still_fails() {
     )
     .await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
-    assert!(still_pending(&*ledger, &key, ETAG).await);
+    assert!(still_pending(&*ledger, &key, "0123456789abcdef0123456789abcdef").await);
 }
 
 /// An empty ETag in the notification sends no If-Match condition: the object is ingested.
@@ -740,7 +740,7 @@ async fn commit_error_fails_message_and_leaves_ledger_pending() {
     deps.fail_before_commit = true;
     let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, &etag))])).await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
-    assert!(still_pending(&*ledger, &key, ETAG).await);
+    assert!(still_pending(&*ledger, &key, &etag).await);
     assert_eq!(table_state(&deps).await, (0, None));
 }
 
