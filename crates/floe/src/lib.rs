@@ -1,6 +1,7 @@
 //! Lambda handler, ledger and Iceberg sink.
 use sha2::{Digest, Sha256};
 
+pub mod backfill;
 pub mod handler;
 pub mod key;
 pub mod ledger;

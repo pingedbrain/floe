@@ -70,7 +70,7 @@ pub struct Deps {
 
 impl Deps {
     pub async fn new(cfg: Config, ledger: Arc<dyn Ledger>) -> Result<Self, ProcessError> {
-        let s3 = s3_client(&cfg).await;
+        let s3 = s3_client(cfg.s3_endpoint.as_deref()).await;
         let sink = Sink::from_config(&cfg).await?;
         Ok(Self {
             s3,
@@ -103,10 +103,10 @@ impl Deps {
 }
 
 /// Default AWS chain. With `FLOE_S3_ENDPOINT` (local RustFS): endpoint, path-style, dev creds.
-async fn s3_client(cfg: &Config) -> aws_sdk_s3::Client {
+pub async fn s3_client(endpoint: Option<&str>) -> aws_sdk_s3::Client {
     let shared = aws_config::defaults(BehaviorVersion::latest()).load().await;
     let mut b = aws_sdk_s3::config::Builder::from(&shared);
-    if let Some(endpoint) = &cfg.s3_endpoint {
+    if let Some(endpoint) = endpoint {
         let key = std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "admin".into());
         let secret = std::env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_else(|_| "password".into());
         b = b

@@ -31,6 +31,8 @@ async-trait = "=0.1.92"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 aws-config = { version = "=1.15.0", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "=1.166.0", features = ["behavior-version-latest"] }
+aws-sdk-sqs = { version = "=1.114.0", features = ["behavior-version-latest"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 lambda_runtime = "=1.5.1"
 aws_lambda_events = { version = "=1.2.2", default-features = false, features = ["sqs"] }
 tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }

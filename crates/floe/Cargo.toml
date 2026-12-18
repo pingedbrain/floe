@@ -42,6 +42,9 @@ thiserror = { workspace = true }
 aws-sdk-dynamodb = { workspace = true }
 aws-config = { workspace = true }
 aws-sdk-s3 = { workspace = true }
+aws-sdk-sqs = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
 lambda_runtime = { workspace = true }
 aws_lambda_events = { workspace = true }
 tokio = { workspace = true }
