@@ -3,10 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - unreleased
 
 ### Added
 
+- `floe backfill`: sends one synthetic S3 notification per existing CloudTrail object to the backfill queue. Organization and custom-prefix layouts, a UTC delivery-date range (`--from`/`--to`), a count and estimate before sending (`--dry-run`, `--yes`), GLACIER and DEEP_ARCHIVE objects counted but not sent, bounded retries. Tested against RustFS with a capturing queue; not run against real SQS or S3.
+- Ingest from an EventBridge "Object Created" event as well as from S3 notifications (SQS, or SNS with raw delivery). S3 keys are URL-decoded, EventBridge keys are not.
+- Terraform: existing source bucket (`source_bucket`) with `source_events` = `sns`, `eventbridge` or `s3`, `source_sns_topic_arn`, `source_prefix` and `source_kms_key_arn`. The module never changes an existing bucket unless `source_events` is `s3`. Mode combinations are checked at plan time (`terraform test`, mocked provider).
+- Terraform: backfill queue (`backfill_queue_url`) with its own event source mapping capped at 2 Lambdas, sharing the DLQ. Outputs `lambda_role_arn` and `source_bucket_policy_statement` for cross-account reads.
+- Release workflow on `v*` tags: Lambda arm64 zip and the CLI for linux x86_64, linux arm64 and macOS arm64, with `SHA256SUMS`, attached to a draft prerelease.
 - Terraform: optional scheduled Athena maintenance (`maintenance_enabled`, off by default): retention property, daily `VACUUM`, weekly `OPTIMIZE ... REWRITE DATA USING BIN_PACK`. Exercised in one ephemeral AWS run.
 
 ### Changed
@@ -26,6 +31,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Known limits (new)
 
+- A superseded entry stays pending in the ledger, one item per overwritten version. Storage cost only.
+- Backfill cannot see the archive access tiers of Intelligent-Tiering in the listing. Their GET should fail, so the message goes to the DLQ. Expected, not tested.
 - Crash between commit and ledger `complete`, then `OPTIMIZE` before the retry: the retry duplicates the object. Not fixed. See the README Limits.
 
 ## [0.1.0] - 2026-12-18

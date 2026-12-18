@@ -236,7 +236,7 @@ Las notificaciones de S3 y SQS son **at-least-once**. Las defensas:
 
 1. **Path determinístico del Parquet:** `data/event_date=…/{sha256(source_key + etag)}.parquet`. Si se reprocesa, se sobrescribe el mismo archivo.
    - **Hallazgo del spike:** `fast_append` rechaza un path que la tabla ya referencia (`DataInvalid: Cannot add files that are already referenced by table`). Es una buena red de seguridad, pero **el Parquet ya se sobrescribió en S3 antes de que el commit lo rechace**. Si el reproceso genera contenido distinto (por ejemplo, otro `_floe_ingested_at`), el archivo commiteado queda con estadísticas que no le corresponden. Regla: **consultar el ledger *antes* de escribir el Parquet**, y tratar el error "already referenced" como "ya commiteado" (ack, no reintento).
-2. **Ledger en DynamoDB:** `PK = sha256(bucket|key|sequencer)` del evento de S3. El `sequencer` es único por cada escritura de un objeto, así que una reescritura de la misma key se toma como evento nuevo. Va con un `UpdateItem` condicional (`attribute_not_exists(pk) OR completed = false`) y sin TTL (las entradas no vencen; ver `docs/compaction.md`). `completed` pasa a `true` después del commit. Si la condición falla, es un duplicado y se descarta. Es el mismo patrón de Matano (`lib/rust/shared/src/duplicates_util.rs`, Apache 2.0): ~50 líneas, sin máquina de estados. El GET de la notificación usa `If-Match` con su ETag: si el objeto fue sobrescrito (412), el mensaje se ackea como `superseded` sin escribir ni commitear, porque la sobrescritura tiene su propia notificación. Probado localmente, no en AWS.
+2. **Ledger en DynamoDB:** `PK = sha256(bucket|key|etag)`, con el ETag sin comillas. Desde 0.2.0 la clave es el contenido del objeto y no el evento: una notificación en vivo y un backfill del mismo objeto comparten entrada. Hasta 0.1.0 era `sha256(bucket|key|sequencer)`; esas entradas no se reutilizan (ver el CHANGELOG). Una reescritura con otro contenido tiene otro ETag, así que se toma como objeto nuevo. Va con un `UpdateItem` condicional (`attribute_not_exists(pk) OR completed = false`) y sin TTL (las entradas no vencen; ver `docs/compaction.md`). `completed` pasa a `true` después del commit. Si la condición falla, es un duplicado y se descarta. Es el mismo patrón de Matano (`lib/rust/shared/src/duplicates_util.rs`, Apache 2.0): ~50 líneas, sin máquina de estados. El GET de la notificación usa `If-Match` con su ETag: si el objeto fue sobrescrito (412), el mensaje se ackea como `superseded` sin escribir ni commitear, porque la sobrescritura tiene su propia notificación. La entrada del ledger queda **pendiente**, no completada: si el contenido vuelve a ese ETag (A → B → A), la notificación de ese A todavía tiene que ingerirlo. Probado localmente, no en AWS.
 3. **Snapshot summary:** cada commit guarda en las propiedades del snapshot (`set_snapshot_properties`) un rango o hash de lo que commiteó. Si DynamoDB y el catálogo quedan desincronizados (un crash entre los dos), se reconcilia leyendo los snapshots.
 
 ### 4.5 Archivos chicos y compactación
@@ -310,11 +310,19 @@ El módulo `floe` crea:
 - Alarmas de CloudWatch: DLQ > 0, edad del mensaje más viejo en SQS, errores de commit y archivos sin commitear con más de X minutos.
 - Ejemplos: `examples/s3tables` y `examples/glue`.
 
+### 6.2b Fuentes de eventos (0.2.0)
+El bucket de origen puede ser uno que creó floe o uno existente (`source_bucket`). Con uno existente, `source_events` elige cómo llegan los eventos a la cola:
+- `sns`: la cola se suscribe a un topic que ya recibe las notificaciones del bucket, con entrega cruda.
+- `eventbridge`: una regla de EventBridge sobre el bucket y el prefijo. No toca las notificaciones, pero EventBridge tiene que estar habilitado en el bucket.
+- `s3`: Terraform es dueño de las notificaciones y **reemplaza las existentes**: `aws_s3_bucket_notification` no tiene modo aditivo.
+
+El handler acepta notificaciones de S3 (SQS, o SNS con entrega cruda) y eventos "Object Created" de EventBridge. Solo la clave de S3 viene URL-encoded. Los permisos de lectura son el prefijo de origen en IAM, y la cuenta ajena se lee con una sentencia en la bucket policy del dueño, sin assume-role. El caso entre cuentas no está probado en AWS. `eventbridge` y `s3` son de la misma cuenta, y eso no se valida en el plan.
+
 ### 6.3 CI/CD (GitHub Actions)
 1. `ci.yml`: fmt, clippy (`-D warnings`), nextest, cargo-deny y cobertura.
 2. `e2e-local.yml`: levanta docker-compose (LocalStack + MinIO + catálogo REST) y corre `tests/e2e --features local`.
 3. `e2e-aws.yml` (manual, o nightly en `main`): OIDC a una **cuenta sandbox**, `terraform apply` en un workspace efímero `e2e-${run_id}`, tests y `terraform destroy` siempre (`if: always()`).
-4. `release.yml`: con un tag, build de los zips arm64, GitHub Release, checksums SLSA/attestations y publicación de los crates `floe-cloudtrail` y `floe-cli`.
+4. `release.yml` (implementado en 0.2.0): con un tag `v*`, el zip arm64 de la Lambda y el CLI para linux x86_64, linux arm64 y macOS arm64, más `SHA256SUMS`, adjuntos a un prerelease en borrador. Sin attestations ni publicación de crates todavía.
 5. `bench.yml` (manual): corre el macro bench en AWS y commitea los resultados a `bench/results/`.
 
 ---
@@ -408,6 +416,14 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 - **Pocos escritores:** ESM `scaling_config.maximum_concurrency = 2` (mínimo de AWS), `batch_size = 100`, ventana 30 s, timeout 300 s; la visibilidad de la cola sigue siendo 6 × (timeout + ventana).
 - **Reintentos de iceberg-rust, no propios:** `Transaction::commit` ya reintenta errores retryable según `commit.retry.*`; floe fija esas propiedades al crear la tabla (10 reintentos, 100 ms–10 s, tope 120 s; el default de 30 min excede cualquier Lambda). Un `Catalog` envoltorio cuenta intentos y conflictos para las métricas `CommitRetries`/`CommitConflicts`.
 - Esto reemplaza, por ahora, al `floe-commit` separado de §4.2: con 2 escritores y lotes de 100 la contención es baja sin agregar otra Lambda ni FIFO.
+
+## 8.7 Decisión: backfill y fuentes existentes (0.2.0)
+- **Mismo binario:** `floe backfill` es el CLI y cualquier otra invocación es la Lambda. Así el código de backfill usa el mismo handler, la misma clave de ledger y el mismo parseo que el camino en vivo.
+- **Backfill por notificaciones sintéticas:** una notificación de S3 por objeto a una cola propia (`backfill`) con su propio mapeo de eventos capado en 2 Lambdas, para que un backfill no quite escritores a la ingesta en vivo. Reintentos del envío acotados; el ledger hace seguro volver a correr.
+- **Rango por carpeta de entrega:** `--from`/`--to` son días UTC de la carpeta `.../CloudTrail/<region>/YYYY/MM/DD/`, no el `eventTime` del archivo. Un objeto de un día puede tener eventos de otro.
+- **Listado acotado:** se listan las carpetas de cuenta y región con delimitador y solo los días del rango, paginado. Primero se cuenta (sin enviar) y después se confirma; la segunda pasada vuelve a listar un día por vez.
+- **Estimaciones no exactas:** duración y costo salen de una sola corrida con objetos sintéticos chicos (docs/benchmark.md). Se muestran como estimación.
+- **Archivados:** GLACIER y DEEP_ARCHIVE no se pueden leer sin restaurar; se cuentan, se informan y no se envían.
 
 ## 9. Roadmap
 

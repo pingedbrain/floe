@@ -1,6 +1,6 @@
 [package]
 name = "floe"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Ingest AWS CloudTrail logs from S3 into an Iceberg table (AWS Lambda, SQS-driven)."
@@ -25,7 +25,7 @@ name = "e2e_local"
 required-features = ["test-hooks"]
 
 [dependencies]
-floe-cloudtrail = { path = "../floe-cloudtrail", version = "0.1.0" }
+floe-cloudtrail = { path = "../floe-cloudtrail", version = "0.2.0" }
 arrow-array = { workspace = true }
 arrow-schema = { workspace = true }
 arrow-cast = { workspace = true }
