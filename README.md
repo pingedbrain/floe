@@ -3,8 +3,9 @@
 Serverless ETL in Rust that turns the log files AWS already writes to S3 (CloudTrail today) into an
 Apache Iceberg table you can query with Athena, DuckDB, Trino or Spark.
 
-> **Status: pre-release (0.1.0).** The MVP ran end to end in an ephemeral AWS sandbox account
-> (resources destroyed afterwards; numbers in [`docs/benchmark.md`](docs/benchmark.md)) and has local E2E tests.
+> **Status: pre-release (0.2.0, not yet released).** The 0.1.0 MVP ran end to end in an ephemeral AWS
+> sandbox account (numbers in [`docs/benchmark.md`](docs/benchmark.md)). 0.2.0 adds EventBridge and
+> existing-bucket sources, `floe backfill`, KMS and release binaries; most of it is tested locally only.
 > No production data yet. Expect breaking changes. See [Limits](#limits).
 
 ## Why
@@ -56,7 +57,7 @@ Non-goals for v1: OCSF normalization, query serving, multi-cloud.
 What is in the code today:
 
 - `crates/floe-cloudtrail`: CloudTrail parsing (`parse.rs`), Arrow schema (`schema.rs`), error types.
-- `crates/floe`: the Lambda. `handler.rs` (SQS batch, per-record failures), `key.rs` (S3 key
+- `crates/floe`: the Lambda, and `floe backfill` (same binary). `backfill.rs` (discover and send existing objects), `handler.rs` (SQS batch, per-record failures), `key.rs` (S3 key
   decoding; digests and Insights files are skipped by path segment, never by substring), `process.rs`
   (claim, read, write, commit, complete), `sink.rs` (Iceberg table load/create, `fast_append`),
   `ledger.rs` (DynamoDB claim/complete), `metrics.rs` (skip and duplicate counters as EMF lines).
@@ -73,25 +74,97 @@ Design decisions and their reasons are in `docs/design.md`; compaction (not impl
 response payloads stay as JSON strings. Hidden partitioning `day(event_time)` for tables created by this
 version. Each row also carries `_floe_source_key` (the S3 object it came from) and `_floe_ingested_at`.
 
-## Quickstart (AWS, Terraform)
+## Install without compiling
 
-Requirements: Rust 1.95, `cargo-lambda`, `zig` on PATH (for the arm64 cross link), Terraform >= 1.9,
-AWS credentials for the target account.
+Each release (tag `v*`) has the CLI for linux x86_64, linux arm64 and macOS arm64, the Lambda zip
+(arm64) and `SHA256SUMS`. Check the checksums before you use a file:
 
 ```bash
-# 1. Lambda bootstrap (arm64, provided.al2023)
-cargo lambda build --release --arm64 -p floe --output-format zip
-
-# 2. Infrastructure (no CloudTrail trail is created by default)
-cd deploy/terraform
-terraform init
-terraform apply -var name_prefix=floe- -var purpose_tag=floe
+TAG=v0.2.0   # a published release
+gh release download "$TAG" --repo pingedbrain/floe --pattern 'floe-*x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf "floe-$TAG-x86_64-unknown-linux-gnu.tar.gz" && ./floe --help
 ```
 
-To send CloudTrail to floe, point a trail at the logs bucket (`-var create_trail=true` creates one for
-you, single region, management events). Full variable list and the destroy procedure are in
-[`deploy/terraform/README.md`](deploy/terraform/README.md). Tear down with `terraform destroy`; buckets use
-`force_destroy` (default false), so empty the buckets or pass `-var force_destroy=true` on a throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda creates it, not Terraform).
+The Lambda zip (`floe-$TAG-lambda-arm64.zip`) is what Terraform's `lambda_zip_path` points at. On
+macOS use `shasum -a 256 -c SHA256SUMS`.
+
+## Quickstart (AWS, Terraform)
+
+Requirements: Terraform >= 1.9 and AWS credentials for the target account. To build from source
+instead: Rust 1.95, `cargo-lambda`, and `zig` on PATH (arm64 cross link).
+
+```bash
+# 1. Lambda bootstrap (arm64, provided.al2023), from the release or built locally
+cargo lambda build --release --arm64 -p floe --output-format zip
+
+# 2. Infrastructure: floe creates the logs bucket, no CloudTrail trail by default
+cd deploy/terraform
+terraform init
+terraform apply -var create_trail=true
+```
+
+`create_trail=true` makes one single-region trail for management events into the bucket floe
+created. Full variable list and the destroy procedure are in
+[`deploy/terraform/README.md`](deploy/terraform/README.md). Buckets keep their objects unless
+`force_destroy` is true (default false), so empty them or pass `-var force_destroy=true` on a
+throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
+creates it, not Terraform).
+
+### Existing bucket
+
+If CloudTrail already writes to a bucket you own, point floe at it. floe then never creates, changes
+or destroys that bucket. Pick how its object events reach the queue:
+
+```bash
+# sns: the bucket's notifications already go to a topic; the queue subscribes (raw delivery)
+terraform apply -var source_bucket=my-logs -var source_events=sns \
+  -var source_sns_topic_arn=arn:aws:sns:us-east-2:123456789012:my-topic
+
+# eventbridge: an EventBridge rule on the bucket. Enable EventBridge on the bucket first, keeping its
+# other notifications (see deploy/terraform/README.md for the put-bucket-notification-configuration steps)
+terraform apply -var source_bucket=my-logs -var source_events=eventbridge
+
+# s3: floe OWNS the bucket's notifications. This REPLACES every notification on my-logs.
+terraform apply -var source_bucket=my-logs -var source_events=s3
+```
+
+A bucket that is not floe's needs an explicit `source_events`. Only `s3` touches its notifications.
+Keys with `+` or `%` work in all three modes. `source_prefix` (default `AWSLogs/`) scopes the
+notification filter and the IAM read policy.
+
+### Backfill: objects that already exist
+
+`floe backfill` sends one synthetic S3 notification per existing CloudTrail object to the backfill
+queue (`backfill_queue_url`). The same Lambda ingests them, with a concurrency cap of 2.
+
+```bash
+QUEUE=$(terraform -chdir=deploy/terraform output -raw backfill_queue_url)
+floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE" --dry-run
+floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE"   # asks first
+```
+
+- `--from` and `--to` are inclusive UTC days of the CloudTrail delivery folder in the key
+  (`.../CloudTrail/<region>/YYYY/MM/DD/`), not the `eventTime` inside the file.
+- The report gives object count, compressed size, and an estimate of duration and cost. The
+  estimate comes from one benchmark run with small synthetic objects ([`docs/benchmark.md`](docs/benchmark.md)).
+  It is not exact.
+- Objects in GLACIER or DEEP_ARCHIVE cannot be read. They are counted and not sent.
+- A re-run is safe: the ledger skips objects already committed. Rejected sends are retried a few
+  times; the command exits non-zero with the count of notifications not sent.
+- Organization trails (`AWSLogs/<org-id>/<account>/CloudTrail/...`) and custom prefixes (`--prefix`)
+  are discovered automatically.
+
+### KMS and other accounts
+
+- `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account
+  needs a key policy that allows the `lambda_role_arn` output to decrypt.
+- Source bucket in another account: add the `source_bucket_policy_statement` output to that bucket's
+  policy. The Lambda role then reads through that policy. No assume-role code. For `sns`, the topic
+  policy must let your account subscribe. **Not tested across real accounts.** `eventbridge` and `s3`
+  are same-account only; the module does not check this at plan time.
+- Several accounts in one bucket: each account's trail writes its own `AWSLogs/<account>/` (or
+  organization) folder, so one floe stack reads them all.
 
 Query it:
 
@@ -133,6 +206,8 @@ every push and pull request.
 ## Limits
 
 - Pre-release. Nothing is in production; the table format and config may still change.
+- **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling, the source modes at plan time, `floe backfill` against RustFS with a capturing queue, the ledger key, the superseded path, and the release workflow's YAML. Not run in AWS in 0.2.0: EventBridge and the existing-bucket modes, backfill against real SQS and S3, the GLACIER skip, KMS, cross-account access, the release workflow itself.
+- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested is protected only by the deterministic Parquet path (the commit sees the file is already in the table). After `OPTIMIZE` rewrote that file, a replay adds its rows again. See [CHANGELOG](CHANGELOG.md).
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
 - The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm and the redrive procedure were exercised in one ephemeral run (alarm to `ALARM`, then `OK`). The ledger TTL change (TTL off, `ledger_ttl_days` removed) is validated but not applied in AWS.
 - Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.

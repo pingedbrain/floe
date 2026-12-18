@@ -1,0 +1,109 @@
+name: release
+
+# Runs on a v* tag push. Creates the GitHub release as a draft prerelease if it does not exist,
+# attaches the Lambda zip and the CLI binaries, then SHA256SUMS. Publishing the draft is manual.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  draft:
+    name: create draft release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Create the draft prerelease if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --prerelease --verify-tag --title "$TAG" --notes ""
+          fi
+
+  cli:
+    name: CLI ${{ matrix.target }}
+    needs: draft
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --release --locked -p floe --bin floe
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -C target/release -czf "dist/floe-${TAG}-${TARGET}.tar.gz" floe
+          gh release upload "$TAG" "dist/floe-${TAG}-${TARGET}.tar.gz"
+
+  lambda:
+    name: Lambda arm64 zip
+    needs: draft
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install zig and cargo-lambda
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          cargo install --locked --version 1.9.2 cargo-lambda
+      - name: Build the bootstrap zip
+        run: cargo lambda build --release --arm64 -p floe --output-format zip
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/lambda/floe/bootstrap.zip "dist/floe-${TAG}-lambda-arm64.zip"
+          gh release upload "$TAG" "dist/floe-${TAG}-lambda-arm64.zip"
+
+  checksums:
+    name: SHA256SUMS
+    needs: [cli, lambda]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checksum the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/assets"
+          mkdir -p "$dir"
+          gh release download "$TAG" --dir "$dir" --pattern 'floe-*.tar.gz' --pattern 'floe-*.zip'
+          cd "$dir"
+          sha256sum floe-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" "$dir/SHA256SUMS" --clobber
