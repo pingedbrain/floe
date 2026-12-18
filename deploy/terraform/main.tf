@@ -204,9 +204,11 @@ resource "aws_dynamodb_table" "ledger" {
     type = "S"
   }
 
+  # Ledger entries never expire (see docs/compaction.md). Set explicitly: omitting the block
+  # would leave TTL as it is on tables that already exist.
   ttl {
     attribute_name = "ttl"
-    enabled        = true
+    enabled        = false
   }
 }
 
@@ -313,13 +315,12 @@ resource "aws_lambda_function" "ingest" {
 
   environment {
     variables = {
-      FLOE_CATALOG         = "glue"
-      FLOE_WAREHOUSE       = "s3://${aws_s3_bucket.warehouse.id}/warehouse"
-      FLOE_NAMESPACE       = local.glue_database
-      FLOE_TABLE           = "cloudtrail"
-      FLOE_LEDGER          = "dynamodb"
-      FLOE_LEDGER_TABLE    = aws_dynamodb_table.ledger.name
-      FLOE_LEDGER_TTL_DAYS = tostring(var.ledger_ttl_days)
+      FLOE_CATALOG      = "glue"
+      FLOE_WAREHOUSE    = "s3://${aws_s3_bucket.warehouse.id}/warehouse"
+      FLOE_NAMESPACE    = local.glue_database
+      FLOE_TABLE        = "cloudtrail"
+      FLOE_LEDGER       = "dynamodb"
+      FLOE_LEDGER_TABLE = aws_dynamodb_table.ledger.name
     }
   }
 

@@ -91,8 +91,6 @@ impl Ledger for MemoryLedger {
     }
 }
 
-const TTL_DAY_SECS: i64 = 86_400;
-
 fn s(v: &str) -> AttributeValue {
     AttributeValue::S(v.to_string())
 }
@@ -102,13 +100,13 @@ fn n(v: i64) -> AttributeValue {
 }
 
 /// Conditional claim (design §5). ReturnValues ALL_OLD: empty => New, populated => Resume.
+/// No TTL: entries stay, so a replay after `OPTIMIZE` still finds its ledger entry.
 fn claim_request(
     client: &Client,
     table: &str,
     pk: &str,
     now_us: i64,
     parquet_path: &str,
-    ttl_days: i64,
 ) -> UpdateItemFluentBuilder {
     client
         .update_item()
@@ -117,14 +115,12 @@ fn claim_request(
         .update_expression(
             "SET ingested_at = if_not_exists(ingested_at, :now), \
              parquet_path = if_not_exists(parquet_path, :path), \
-             completed = if_not_exists(completed, :false), #ttl = :ttl",
+             completed = if_not_exists(completed, :false)",
         )
         .condition_expression("attribute_not_exists(pk) OR completed = :false")
-        .expression_attribute_names("#ttl", "ttl")
         .expression_attribute_values(":now", n(now_us))
         .expression_attribute_values(":path", s(parquet_path))
         .expression_attribute_values(":false", AttributeValue::Bool(false))
-        .expression_attribute_values(":ttl", n(now_us / 1_000_000 + ttl_days * TTL_DAY_SECS))
         .return_values(ReturnValue::AllOld)
 }
 
@@ -141,7 +137,6 @@ fn complete_request(client: &Client, table: &str, pk: &str) -> UpdateItemFluentB
 pub struct DynamoLedger {
     pub client: Client,
     pub table: String,
-    pub ttl_days: i64,
 }
 
 #[async_trait]
@@ -152,14 +147,7 @@ impl Ledger for DynamoLedger {
         ingested_at_us: i64,
         parquet_path: &str,
     ) -> Result<Claim, LedgerError> {
-        let req = claim_request(
-            &self.client,
-            &self.table,
-            pk,
-            ingested_at_us,
-            parquet_path,
-            self.ttl_days,
-        );
+        let req = claim_request(&self.client, &self.table, pk, ingested_at_us, parquet_path);
         match req.send().await {
             Ok(out) => match out.attributes() {
                 Some(old) if !old.is_empty() => {
@@ -206,7 +194,6 @@ mod dynamo_request_tests {
     use aws_sdk_dynamodb::operation::update_item::UpdateItemInput;
 
     const NOW_US: i64 = 1_800_000_000_000_000; // 2027-01-15T08:00:00Z
-    const NOW_S: i64 = 1_800_000_000;
 
     fn test_client() -> Client {
         // Never sends: only used to build requests.
@@ -238,7 +225,6 @@ mod dynamo_request_tests {
             "pk1",
             NOW_US,
             "data/a.parquet",
-            7,
         ));
         assert_eq!(input.table_name(), Some("floe-ledger"));
         assert_eq!(
@@ -253,35 +239,30 @@ mod dynamo_request_tests {
     }
 
     #[test]
-    fn claim_sets_now_path_ttl_and_defaults() {
+    fn claim_sets_now_and_path_and_never_expires() {
         let input = built(claim_request(
             &test_client(),
             "floe-ledger",
             "pk1",
             NOW_US,
             "data/a.parquet",
-            7,
         ));
         assert_eq!(value(&input, ":now").as_n().unwrap(), &NOW_US.to_string());
         assert_eq!(value(&input, ":path").as_s().unwrap(), "data/a.parquet");
         assert_eq!(value(&input, ":false").as_bool().unwrap(), &false);
-        // 7 days after the claim, in epoch seconds.
-        assert_eq!(
-            value(&input, ":ttl").as_n().unwrap(),
-            &(NOW_S + 7 * 86_400).to_string()
-        );
         let update = input.update_expression().unwrap();
         assert!(update.contains("if_not_exists(ingested_at, :now)"));
         assert!(update.contains("if_not_exists(parquet_path, :path)"));
         assert!(update.contains("if_not_exists(completed, :false)"));
-        assert!(update.contains("#ttl = :ttl"));
-        assert_eq!(
+        // Entries never expire: the claim writes no TTL attribute.
+        assert!(!update.contains("ttl"));
+        assert!(input.expression_attribute_names().is_none());
+        assert!(
             input
-                .expression_attribute_names()
+                .expression_attribute_values()
                 .unwrap()
-                .get("#ttl")
-                .unwrap(),
-            "ttl"
+                .get(":ttl")
+                .is_none()
         );
     }
 

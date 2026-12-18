@@ -44,7 +44,6 @@ pub struct Config {
     pub table: String,
     pub ledger: LedgerKind,
     pub ledger_table: String,
-    pub ledger_ttl_days: i64,
     pub s3_endpoint: Option<String>,
 }
 
@@ -73,12 +72,6 @@ impl Config {
                 ));
             }
         };
-        let ledger_ttl_days = match get("FLOE_LEDGER_TTL_DAYS") {
-            Some(v) => v
-                .parse()
-                .map_err(|_| format!("FLOE_LEDGER_TTL_DAYS is not an integer: {v}"))?,
-            None => 7,
-        };
         Ok(Config {
             catalog,
             rest_uri: get("FLOE_REST_URI").unwrap_or_else(|| "http://localhost:8181".into()),
@@ -87,7 +80,6 @@ impl Config {
             table: get("FLOE_TABLE").unwrap_or_else(|| "cloudtrail".into()),
             ledger,
             ledger_table: get("FLOE_LEDGER_TABLE").unwrap_or_else(|| "floe-ledger".into()),
-            ledger_ttl_days,
             s3_endpoint: get("FLOE_S3_ENDPOINT"),
         })
     }
@@ -166,7 +158,6 @@ mod config_tests {
         );
         assert_eq!(c.ledger, LedgerKind::DynamoDb);
         assert_eq!(c.ledger_table, "floe-ledger");
-        assert_eq!(c.ledger_ttl_days, 7);
         assert_eq!(c.s3_endpoint, None);
     }
 
@@ -190,7 +181,6 @@ mod config_tests {
             ("FLOE_TABLE", "events"),
             ("FLOE_LEDGER", "memory"),
             ("FLOE_LEDGER_TABLE", "ledger2"),
-            ("FLOE_LEDGER_TTL_DAYS", "30"),
             ("FLOE_S3_ENDPOINT", "http://rustfs:9000"),
         ])
         .unwrap();
@@ -198,7 +188,6 @@ mod config_tests {
         assert_eq!((c.namespace.as_str(), c.table.as_str()), ("ct", "events"));
         assert_eq!(c.ledger, LedgerKind::Memory);
         assert_eq!(c.ledger_table, "ledger2");
-        assert_eq!(c.ledger_ttl_days, 30);
         assert_eq!(c.s3_endpoint.as_deref(), Some("http://rustfs:9000"));
     }
 
@@ -206,7 +195,6 @@ mod config_tests {
     fn invalid_values_are_errors() {
         assert!(cfg(&[("FLOE_CATALOG", "hive")]).is_err());
         assert!(cfg(&[("FLOE_LEDGER", "redis")]).is_err());
-        assert!(cfg(&[("FLOE_LEDGER_TTL_DAYS", "abc")]).is_err());
     }
 }
 

@@ -18,7 +18,6 @@ async fn main() -> Result<(), Error> {
             Arc::new(DynamoLedger {
                 client: aws_sdk_dynamodb::Client::new(&shared),
                 table: cfg.ledger_table.clone(),
-                ttl_days: cfg.ledger_ttl_days,
             })
         }
         LedgerKind::Memory => Arc::new(MemoryLedger::default()),

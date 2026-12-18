@@ -38,7 +38,6 @@ async fn sandbox_normal_replay_and_crash_replay() {
     let ledger: Arc<dyn Ledger> = Arc::new(DynamoLedger {
         client: aws_sdk_dynamodb::Client::new(&shared),
         table: cfg.ledger_table.clone(),
-        ttl_days: cfg.ledger_ttl_days,
     });
     let mut deps = Deps::new(cfg, ledger).await.unwrap();
 

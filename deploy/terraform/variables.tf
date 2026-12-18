@@ -54,11 +54,6 @@ variable "batch_window_s" {
   default = 30
 }
 
-variable "ledger_ttl_days" {
-  type    = number
-  default = 7
-}
-
 variable "log_retention_days" {
   type    = number
   default = 7
