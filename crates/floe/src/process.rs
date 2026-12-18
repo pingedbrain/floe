@@ -20,6 +20,9 @@ pub enum DupReason {
     AlreadyCompleted,
     /// An earlier attempt committed the file but crashed before marking the ledger.
     AlreadyReferenced,
+    /// The object was overwritten after its notification: the notified ETag is gone (412). The
+    /// overwrite has its own notification, which ingests the new content.
+    Superseded,
 }
 
 impl DupReason {
@@ -27,6 +30,7 @@ impl DupReason {
         match self {
             Self::AlreadyCompleted => "already_completed",
             Self::AlreadyReferenced => "already_referenced",
+            Self::Superseded => "superseded",
         }
     }
 }
@@ -163,14 +167,20 @@ pub async fn prepare_object(
         } => (ingested_at_us, parquet_path),
     };
 
-    let object = deps
-        .s3
-        .get_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-        .map_err(|e| ProcessError::S3(e.to_string()))?;
+    let mut get = deps.s3.get_object().bucket(bucket).key(key);
+    // Notifications carry the ETag unquoted; If-Match needs the quoted form. Empty: no condition.
+    if !etag.is_empty() {
+        get = get.if_match(format!("\"{etag}\""));
+    }
+    let object = match get.send().await {
+        Ok(object) => object,
+        // 412: the notified version was overwritten. The overwrite has its own notification.
+        Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 412) => {
+            deps.ledger.complete(&pk).await?;
+            return Ok(Prepared::Done(Outcome::Duplicate(DupReason::Superseded)));
+        }
+        Err(e) => return Err(ProcessError::S3(e.to_string())),
+    };
     let body = object
         .body
         .collect()

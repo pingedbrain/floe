@@ -124,8 +124,10 @@ async fn deps(ledger: Arc<dyn Ledger>, namespace: &str) -> Deps {
     deps
 }
 
-async fn put_object(deps: &Deps, key: &str, body: Vec<u8>) {
-    deps.s3
+/// Uploads and returns the object's ETag as an S3 notification carries it (unquoted).
+async fn put_object(deps: &Deps, key: &str, body: Vec<u8>) -> String {
+    let out = deps
+        .s3
         .put_object()
         .bucket(BUCKET)
         .key(key)
@@ -133,6 +135,7 @@ async fn put_object(deps: &Deps, key: &str, body: Vec<u8>) {
         .send()
         .await
         .unwrap();
+    out.e_tag().unwrap().trim_matches('"').to_string()
 }
 
 /// (number of snapshots, `total-data-files` of the current snapshot if any)
@@ -156,7 +159,7 @@ async fn crash_between_parquet_and_commit_adds_exactly_one_data_file() {
     let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
     let mut deps = deps(ledger.clone(), &ns).await;
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -167,20 +170,20 @@ async fn crash_between_parquet_and_commit_adds_exactly_one_data_file() {
 
     deps.fail_before_commit = true;
     assert!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .is_err()
     );
     assert_eq!(table_state(&deps).await, (0, None), "nothing committed yet");
 
     deps.fail_before_commit = false;
-    let out = process_object(&deps, BUCKET, &key, ETAG, SEQ)
+    let out = process_object(&deps, BUCKET, &key, &etag, SEQ)
         .await
         .unwrap();
     assert_eq!(out, Outcome::Ingested { rows: 3 });
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
@@ -194,7 +197,7 @@ async fn crash_between_commit_and_complete_does_not_commit_twice() {
     let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
     let mut deps = deps(ledger.clone(), &ns).await;
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -205,14 +208,14 @@ async fn crash_between_commit_and_complete_does_not_commit_twice() {
 
     deps.fail_after_commit = true;
     assert!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .is_err()
     );
     assert_eq!(table_state(&deps).await, (1, Some("1".into())));
 
     deps.fail_after_commit = false;
-    let out = process_object(&deps, BUCKET, &key, ETAG, SEQ)
+    let out = process_object(&deps, BUCKET, &key, &etag, SEQ)
         .await
         .unwrap();
     assert_eq!(out, Outcome::Duplicate(DupReason::AlreadyReferenced));
@@ -230,7 +233,7 @@ async fn replay_after_completion_does_not_read_s3() {
     let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
     let deps = deps(ledger.clone(), &ns).await;
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -239,7 +242,7 @@ async fn replay_after_completion_does_not_read_s3() {
     )
     .await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { .. }
@@ -254,7 +257,7 @@ async fn replay_after_completion_does_not_read_s3() {
         .await
         .unwrap();
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
@@ -269,10 +272,10 @@ async fn empty_records_completes_without_writing() {
     let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
     let deps = deps(ledger.clone(), &ns).await;
     let key = cloudtrail_key();
-    put_object(&deps, &key, gzip(br#"{"Records":[]}"#)).await;
+    let etag = put_object(&deps, &key, gzip(br#"{"Records":[]}"#)).await;
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 0 }
@@ -283,7 +286,7 @@ async fn empty_records_completes_without_writing() {
         "no snapshot for an empty object"
     );
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyCompleted)
@@ -335,7 +338,7 @@ async fn test_event_digest_and_good_object_are_acked() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -355,7 +358,7 @@ async fn test_event_digest_and_good_object_are_acked() {
         ),
         ("m2", s3_body(BUCKET, digest, "ed")),
         ("m3", s3_body(BUCKET, insight, "ei")),
-        ("m4", s3_body(BUCKET, &key, ETAG)),
+        ("m4", s3_body(BUCKET, &key, &etag)),
     ]);
     let out = handle(&deps, event).await;
     assert!(
@@ -371,9 +374,9 @@ async fn corrupt_gzip_fails_only_its_message() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let bad = cloudtrail_key();
-    put_object(&deps, &bad, b"not gzip at all".to_vec()).await;
+    let bad_etag = put_object(&deps, &bad, b"not gzip at all".to_vec()).await;
     let good = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &good,
         gzip(include_bytes!(
@@ -383,8 +386,8 @@ async fn corrupt_gzip_fails_only_its_message() {
     .await;
 
     let event = sqs_event(&[
-        ("bad", s3_body(BUCKET, &bad, "e-bad")),
-        ("good", s3_body(BUCKET, &good, ETAG)),
+        ("bad", s3_body(BUCKET, &bad, &bad_etag)),
+        ("good", s3_body(BUCKET, &good, &etag)),
     ]);
     let out = handle(&deps, event).await;
     assert_eq!(failed_ids(&out), vec!["bad"]);
@@ -397,7 +400,7 @@ async fn message_with_two_records_fails_whole_message_but_both_are_attempted() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let good = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &good,
         gzip(include_bytes!(
@@ -410,7 +413,7 @@ async fn message_with_two_records_fails_whole_message_but_both_are_attempted() {
     let two = format!(
         r#"{{"Records":[{},{}]}}"#,
         s3_record(BUCKET, &missing, "e-m"),
-        s3_record(BUCKET, &good, ETAG),
+        s3_record(BUCKET, &good, &etag),
     );
     let out = handle(&deps, sqs_event(&[("two", two)])).await;
     assert_eq!(failed_ids(&out), vec!["two"]);
@@ -428,13 +431,13 @@ async fn failure_in_the_middle_reports_only_that_message() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let keys: Vec<String> = (0..3).map(|_| cloudtrail_key()).collect();
     let fixture = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
-    put_object(&deps, &keys[0], gzip(fixture)).await;
-    put_object(&deps, &keys[2], gzip(fixture)).await;
+    let etag0 = put_object(&deps, &keys[0], gzip(fixture)).await;
+    let etag2 = put_object(&deps, &keys[2], gzip(fixture)).await;
     // keys[1] is never uploaded.
     let event = sqs_event(&[
-        ("first", s3_body(BUCKET, &keys[0], ETAG)),
+        ("first", s3_body(BUCKET, &keys[0], &etag0)),
         ("second", s3_body(BUCKET, &keys[1], "e-2")),
-        ("third", s3_body(BUCKET, &keys[2], "e-3")),
+        ("third", s3_body(BUCKET, &keys[2], &etag2)),
     ]);
     let out = handle(&deps, event).await;
     assert_eq!(failed_ids(&out), vec!["second"]);
@@ -448,7 +451,7 @@ async fn dataset_for_verify_py() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -460,7 +463,7 @@ async fn dataset_for_verify_py() {
     put_object(&deps, digest, gzip(b"{}")).await;
     // Same records under another key: their eventIDs repeat across two files (metric, not dedup).
     let other = cloudtrail_key();
-    put_object(
+    let etag_other = put_object(
         &deps,
         &other,
         gzip(include_bytes!(
@@ -470,10 +473,10 @@ async fn dataset_for_verify_py() {
     .await;
 
     let event = sqs_event(&[
-        ("a", s3_body(BUCKET, &key, ETAG)),
-        ("b", s3_body(BUCKET, &key, ETAG)),
+        ("a", s3_body(BUCKET, &key, &etag)),
+        ("b", s3_body(BUCKET, &key, &etag)),
         ("c", s3_body(BUCKET, digest, "ed")),
-        ("d", s3_body(BUCKET, &other, ETAG)),
+        ("d", s3_body(BUCKET, &other, &etag_other)),
     ]);
     assert!(failed_ids(&handle(&deps, event).await).is_empty());
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=6 data_files=2");
@@ -491,14 +494,14 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
     let fixture = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
     // Seed a snapshot first: with an empty table both writers have no base snapshot.
     let seed = cloudtrail_key();
-    put_object(&deps, &seed, gzip(fixture)).await;
+    let seed_etag = put_object(&deps, &seed, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &seed, "e-seed", SEQ).await,
+        process_object(&deps, BUCKET, &seed, &seed_etag, SEQ).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
     let key = cloudtrail_key();
-    put_object(&deps, &key, gzip(fixture)).await;
+    let etag = put_object(&deps, &key, gzip(fixture)).await;
     let ext_ns = ns.clone();
     let fired = std::sync::atomic::AtomicBool::new(false);
     deps.sink.before_commit = Some(Arc::new(move || {
@@ -526,7 +529,7 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
     }));
 
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -578,13 +581,117 @@ async fn transient_s3_get_error_fails_message_and_leaves_ledger_pending() {
     assert_eq!(table_state(&deps).await, (0, None));
 }
 
-/// The commit never happens (injected before `fast_append`): the message must come back.
+/// Overwrite after the notification: the old ETag is gone, so the GET is refused (412). The
+/// overwrite's own notification ingests the new content; this one adds no file.
 #[tokio::test]
 #[ignore]
-async fn commit_error_fails_message_and_leaves_ledger_pending() {
+async fn overwritten_object_old_notification_is_superseded() {
     let ns = unique_namespace();
     let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
-    let mut deps = deps(ledger.clone(), &ns).await;
+    let deps = deps(ledger.clone(), &ns).await;
+    let key = cloudtrail_key();
+    let old_etag = put_object(
+        &deps,
+        &key,
+        gzip(include_bytes!(
+            "../../floe-cloudtrail/tests/fixtures/three_records.json"
+        )),
+    )
+    .await;
+    let new_etag = put_object(&deps, &key, gzip(&fifty_record_object())).await;
+    assert_ne!(old_etag, new_etag);
+
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, &old_etag, SEQ)
+            .await
+            .unwrap(),
+        Outcome::Duplicate(DupReason::Superseded)
+    );
+    assert_eq!(
+        table_state(&deps).await,
+        (0, None),
+        "no snapshot and no data file"
+    );
+    assert!(
+        !still_pending(&*ledger, &key).await,
+        "superseded entry is completed"
+    );
+
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, &new_etag, "0055AED6DCD91")
+            .await
+            .unwrap(),
+        Outcome::Ingested { rows: 50 }
+    );
+    assert_eq!(table_state(&deps).await.1, Some("1".into()));
+}
+
+/// Redrive case: the old message and the overwrite's message come back in one batch. The old
+/// one is acked as superseded and the new content is ingested once.
+#[tokio::test]
+#[ignore]
+async fn superseded_message_is_acked_and_counted_while_its_overwrite_ingests() {
+    let ns = unique_namespace();
+    let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let key = cloudtrail_key();
+    let old_etag = put_object(
+        &deps,
+        &key,
+        gzip(include_bytes!(
+            "../../floe-cloudtrail/tests/fixtures/three_records.json"
+        )),
+    )
+    .await;
+    let new_etag = put_object(&deps, &key, gzip(&fifty_record_object())).await;
+    let new_body = format!(
+        r#"{{"Records":[{{"eventSource":"aws:s3","eventName":"ObjectCreated:Put",
+        "s3":{{"bucket":{{"name":"{BUCKET}"}},"object":{{"key":"{key}","eTag":"{new_etag}","sequencer":"0055AED6DCD91"}}}}}}]}}"#
+    );
+
+    let (out, counts) = handle_counted(
+        &deps,
+        sqs_event(&[("old", s3_body(BUCKET, &key, &old_etag)), ("new", new_body)]),
+    )
+    .await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(
+        counts,
+        vec![Count {
+            name: "DuplicateObjects",
+            reason: "superseded"
+        }]
+    );
+    assert_eq!(table_state(&deps).await.1, Some("1".into()));
+    assert_eq!(total_records(&deps).await, Some("50".into()));
+}
+
+/// Only a 412 means superseded: a GET that fails (object missing, 404) still fails the message.
+#[tokio::test]
+#[ignore]
+async fn missing_object_with_notification_etag_still_fails() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let deps = deps(ledger.clone(), &ns).await;
+    let key = cloudtrail_key();
+
+    let out = handle(
+        &deps,
+        sqs_event(&[(
+            "m1",
+            s3_body(BUCKET, &key, "0123456789abcdef0123456789abcdef"),
+        )]),
+    )
+    .await;
+    assert_eq!(failed_ids(&out), vec!["m1"]);
+    assert!(still_pending(&*ledger, &key).await);
+}
+
+/// An empty ETag in the notification sends no If-Match condition: the object is ingested.
+#[tokio::test]
+#[ignore]
+async fn empty_etag_sends_no_condition() {
+    let ns = unique_namespace();
+    let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let key = cloudtrail_key();
     put_object(
         &deps,
@@ -594,9 +701,31 @@ async fn commit_error_fails_message_and_leaves_ledger_pending() {
         )),
     )
     .await;
+    assert_eq!(
+        process_object(&deps, BUCKET, &key, "", SEQ).await.unwrap(),
+        Outcome::Ingested { rows: 3 }
+    );
+}
+
+/// The commit never happens (injected before `fast_append`): the message must come back.
+#[tokio::test]
+#[ignore]
+async fn commit_error_fails_message_and_leaves_ledger_pending() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let mut deps = deps(ledger.clone(), &ns).await;
+    let key = cloudtrail_key();
+    let etag = put_object(
+        &deps,
+        &key,
+        gzip(include_bytes!(
+            "../../floe-cloudtrail/tests/fixtures/three_records.json"
+        )),
+    )
+    .await;
 
     deps.fail_before_commit = true;
-    let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, ETAG))])).await;
+    let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, &etag))])).await;
     assert_eq!(failed_ids(&out), vec!["m1"]);
     assert!(still_pending(&*ledger, &key).await);
     assert_eq!(table_state(&deps).await, (0, None));
@@ -630,13 +759,15 @@ async fn five_messages_first_error_is_isolated() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let fixture = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
     let keys: Vec<String> = (0..5).map(|_| cloudtrail_key()).collect();
+    // keys[0] is never uploaded: its GET fails.
+    let mut etags = vec!["e-0".to_string()];
     for key in &keys[1..] {
-        put_object(&deps, key, gzip(fixture)).await;
+        etags.push(put_object(&deps, key, gzip(fixture)).await);
     }
     let messages: Vec<(String, String)> = keys
         .iter()
         .enumerate()
-        .map(|(i, key)| (format!("m{i}"), s3_body(BUCKET, key, ETAG)))
+        .map(|(i, key)| (format!("m{i}"), s3_body(BUCKET, key, &etags[i])))
         .collect();
     let refs: Vec<(&str, String)> = messages
         .iter()
@@ -657,9 +788,9 @@ async fn warm_sink_commits_after_table_dropped_and_recreated() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let fixture = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
     let first = cloudtrail_key();
-    put_object(&deps, &first, gzip(fixture)).await;
+    let etag = put_object(&deps, &first, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &first, ETAG, SEQ).await,
+        process_object(&deps, BUCKET, &first, &etag, SEQ).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
@@ -672,9 +803,9 @@ async fn warm_sink_commits_after_table_dropped_and_recreated() {
     .unwrap();
 
     let second = cloudtrail_key();
-    put_object(&deps, &second, gzip(fixture)).await;
+    let etag2 = put_object(&deps, &second, gzip(fixture)).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &second, "e-2", SEQ)
+        process_object(&deps, BUCKET, &second, &etag2, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -691,17 +822,17 @@ async fn warm_sink_recreates_a_dropped_table_and_commits() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let fixture = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
     let first = cloudtrail_key();
-    put_object(&deps, &first, gzip(fixture)).await;
+    let etag = put_object(&deps, &first, gzip(fixture)).await;
     assert!(matches!(
-        process_object(&deps, BUCKET, &first, ETAG, SEQ).await,
+        process_object(&deps, BUCKET, &first, &etag, SEQ).await,
         Ok(Outcome::Ingested { rows: 3 })
     ));
 
     deps.sink.drop_table().await.unwrap();
     let second = cloudtrail_key();
-    put_object(&deps, &second, gzip(fixture)).await;
+    let etag2 = put_object(&deps, &second, gzip(fixture)).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &second, "e-2", SEQ)
+        process_object(&deps, BUCKET, &second, &etag2, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -731,9 +862,9 @@ async fn object_with_50_records_commits_one_data_file() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let key = cloudtrail_key();
-    put_object(&deps, &key, gzip(&fifty_record_object())).await;
+    let etag = put_object(&deps, &key, gzip(&fifty_record_object())).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 50 }
@@ -748,7 +879,7 @@ async fn counters_are_per_reason() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     let good = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &good,
         gzip(include_bytes!(
@@ -760,7 +891,7 @@ async fn counters_are_per_reason() {
     let digest2 = "AWSLogs/1/CloudTrail-Digest/us-east-1/2026/12/17/d2.json.gz";
     let insight = "AWSLogs/1/CloudTrail-Insight/us-east-1/2026/12/17/i.json.gz";
     let event = sqs_event(&[
-        ("g", s3_body(BUCKET, &good, ETAG)),
+        ("g", s3_body(BUCKET, &good, &etag)),
         ("d1", s3_body(BUCKET, digest1, "e1")),
         ("d2", s3_body(BUCKET, digest2, "e2")),
         ("i", s3_body(BUCKET, insight, "ei")),
@@ -786,7 +917,7 @@ async fn counters_are_per_reason() {
     );
 
     let (_, counts) =
-        handle_counted(&deps, sqs_event(&[("r", s3_body(BUCKET, &good, ETAG))])).await;
+        handle_counted(&deps, sqs_event(&[("r", s3_body(BUCKET, &good, &etag))])).await;
     assert_eq!(
         counts,
         vec![Count {
@@ -811,9 +942,9 @@ async fn object_straddling_midnight_is_one_commit_with_a_file_per_day() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     assert_eq!(deps.sink.layout().await.unwrap(), Layout::Day);
     let key = cloudtrail_key();
-    put_object(&deps, &key, two_days_object()).await;
+    let etag = put_object(&deps, &key, two_days_object()).await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 2 }
@@ -822,7 +953,7 @@ async fn object_straddling_midnight_is_one_commit_with_a_file_per_day() {
 
     let fresh_ledger = deps_with_fresh_ledger(&ns).await;
     assert_eq!(
-        process_object(&fresh_ledger, BUCKET, &key, ETAG, SEQ)
+        process_object(&fresh_ledger, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Duplicate(DupReason::AlreadyReferenced)
@@ -881,7 +1012,7 @@ async fn unpartitioned_table_keeps_working() {
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
     assert_eq!(deps.sink.layout().await.unwrap(), Layout::Unpartitioned);
     let key = cloudtrail_key();
-    put_object(
+    let etag = put_object(
         &deps,
         &key,
         gzip(include_bytes!(
@@ -890,7 +1021,7 @@ async fn unpartitioned_table_keeps_working() {
     )
     .await;
     assert_eq!(
-        process_object(&deps, BUCKET, &key, ETAG, SEQ)
+        process_object(&deps, BUCKET, &key, &etag, SEQ)
             .await
             .unwrap(),
         Outcome::Ingested { rows: 3 }
@@ -914,8 +1045,8 @@ async fn uploaded_messages(deps: &Deps, n: usize) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for i in 0..n {
         let key = cloudtrail_key();
-        put_object(deps, &key, gzip(fixture)).await;
-        out.push((format!("m{i}"), s3_body(BUCKET, &key, ETAG)));
+        let etag = put_object(deps, &key, gzip(fixture)).await;
+        out.push((format!("m{i}"), s3_body(BUCKET, &key, &etag)));
     }
     out
 }
