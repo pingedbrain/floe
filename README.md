@@ -47,7 +47,7 @@ Non-goals for v1: OCSF normalization, query serving, multi-cloud.
                                           └──────────────┬──────────────────────┘               │
                                                          ▼                                      │
                                           ┌─────────────────────────────┐                       │
-                                          │ DynamoDB ledger (TTL)       │                       │
+                                          │ DynamoDB ledger             │                       │
                                           └─────────────────────────────┘        S3 warehouse ◀───┘
                                                                               (data/, metadata/)
  Query: Athena (Glue catalog) · DuckDB · Trino · Spark
@@ -134,10 +134,11 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
-- The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm and the redrive procedure were exercised in one ephemeral run (alarm to `ALARM`, then `OK`).
+- The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm and the redrive procedure were exercised in one ephemeral run (alarm to `ALARM`, then `OK`). The ledger TTL change (TTL off, `ledger_ttl_days` removed) is validated but not applied in AWS.
 - Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.
-- **Duplicates after `OPTIMIZE` and ledger expiry.** A replay of an object whose ledger entry has expired (7-day TTL) after `OPTIMIZE` has rewritten its file duplicates its rows (reproduced: +391 rows for one object). Without `OPTIMIZE` the same replay adds nothing. Until a fix lands, do not run `OPTIMIZE` on a table that can still receive replays of objects older than the ledger TTL. See [`docs/compaction.md`](docs/compaction.md).
-- **Overwrite then redrive duplicates.** Overwriting a failed key with a valid object and then redriving the original message ingests the content twice (different sequencer and ETag). Redrive or fix, not both. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
+- **Duplicates after `OPTIMIZE` and ledger expiry: fixed, tested locally, not re-run in AWS.** Ledger entries no longer expire (the DynamoDB TTL is off), so a replay after `OPTIMIZE` finds its completed entry and adds nothing. Before the fix, in AWS: a replay of an object whose entry had expired (7-day TTL) after `OPTIMIZE` duplicated its rows (+391 rows for one object). Storage estimate, not measured: about 100k small items per year for a typical account. See [`docs/compaction.md`](docs/compaction.md).
+- **Residual case, not fixed.** An object whose commit succeeded but whose ledger entry was never marked completed (a crash between commit and complete) stays pending. If `OPTIMIZE` rewrites its file before the retry, the retry commits the object again.
+- **Overwrite then redrive duplicates: fixed, tested locally, not re-run in AWS.** The object GET is conditional on the notified ETag (`If-Match`). If the key was overwritten after the notification, the GET returns 412 and the old message is acked as `superseded` (no data file; counted as `DuplicateObjects` with reason `superseded`). The overwrite's own notification ingests the new content. Before the fix, in AWS, the redriven old message ingested the new content a second time. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
 - The benchmark is one account, one region, one run per configuration.
 
 ## License

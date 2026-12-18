@@ -40,7 +40,7 @@ Replay del mismo mensaje de S3 (mismo sequencer; el ledger usa `sha256(bucket|ke
 | Tras OPTIMIZE, ledger intacto | sin cambio: el ledger corta el replay | 14401 / 14401 |
 | Tras OPTIMIZE, ledger vencido | **duplicado**: 391 filas del objeto (782 en total para ese objeto) | 14792 / 14401 |
 
-**Hallazgo:** un replay con ledger vencido después de `OPTIMIZE` duplica el objeto. OPTIMIZE reescribe los archivos en paths nuevos, así que el path determinístico ya no está en la tabla y no se detecta como ya referenciado. `count(distinct event_id)` no lo muestra; hay que mirar `count(*)` o `_floe_source_key`. Esto es un gap real del diseño y queda como limitación. Fix propuesto, sin implementar: al faltar el ledger, consultar la tabla por `_floe_source_key` antes de escribir (costo: un scan por replay sin ledger), o guardar en el ledger el path comprometido y no vencerlo mientras el objeto esté en la tabla.
+**Hallazgo:** un replay con ledger vencido después de `OPTIMIZE` duplica el objeto. OPTIMIZE reescribe los archivos en paths nuevos, así que el path determinístico ya no está en la tabla y no se detecta como ya referenciado. `count(distinct event_id)` no lo muestra; hay que mirar `count(*)` o `_floe_source_key`. Esto fue un gap real del diseño (medido antes del fix, ver abajo). Fix aplicado: las entradas del ledger ya no vencen. Probado localmente con RustFS y el REST catalog; no re-ejecutado en AWS.
 
 Lo que no se rompió: la ingesta siguió funcionando después de VACUUM y OPTIMIZE (un objeto nuevo sumó sus 384 filas).
 
@@ -97,6 +97,14 @@ aws glue create-table-optimizer \
 ```
 
 Referencia: [Enabling snapshot retention optimizer](https://docs.aws.amazon.com/glue/latest/dg/enable-snapshot-retention.html). No lo aplicamos en AWS.
+
+## Ledger sin TTL (fix del replay tras OPTIMIZE)
+
+Las entradas del ledger no vencen: se quitó el TTL de DynamoDB (`ttl` deshabilitado en Terraform, sin `FLOE_LEDGER_TTL_DAYS`). El path determinístico del Parquet solo protege mientras el archivo sigue referenciado en la tabla, y OPTIMIZE lo reemplaza por otro path; con la entrada del ledger todavía presente, el replay se corta en el ledger.
+
+- Costo: estimación, no medida. Unos 100k ítems chicos por año para una cuenta típica.
+- Antes del fix, en AWS: un replay con entrada vencida después de OPTIMIZE duplicó el objeto (tabla de arriba). Ese dato queda como historia.
+- Caso residual, no corregido: un objeto cuyo commit se hizo pero cuya entrada quedó pendiente (crash entre commit y `complete`). Si OPTIMIZE reescribe ese archivo antes del reintento, el reintento lo vuelve a commitear y duplica. No hay forma de detectarlo sin escanear la tabla.
 
 ## Cuándo compactar
 

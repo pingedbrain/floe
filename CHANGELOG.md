@@ -9,10 +9,19 @@ All notable changes to this project are documented here. The format follows
 
 - Terraform: optional scheduled Athena maintenance (`maintenance_enabled`, off by default): retention property, daily `VACUUM`, weekly `OPTIMIZE ... REWRITE DATA USING BIN_PACK`. Exercised in one ephemeral AWS run.
 
+### Changed
+
+- Ledger entries no longer expire. The DynamoDB TTL is disabled (set explicitly in Terraform), the claim writes no `ttl`, and `FLOE_LEDGER_TTL_DAYS` and the Terraform `ledger_ttl_days` variable are removed. Passing `ledger_ttl_days` now warns or fails as an undeclared variable; `FLOE_LEDGER_TTL_DAYS` is ignored. Storage estimate, not measured: about 100k small items per year for a typical account.
+- A notification whose object was overwritten is acked as duplicate reason `superseded` (new `DuplicateObjects` reason): the object GET is conditional on the notified ETag (`If-Match`), and no data file or commit is written. Other GET errors still fail.
+
+### Fixed
+
+- Replay after `OPTIMIZE` with an expired ledger entry duplicated rows (found in AWS). Fixed by the ledger change above. Tested locally against the docker stack, not re-run in AWS.
+- Overwriting a failed object and then redriving its old message ingested the content twice (found in AWS). Fixed by the conditional GET above. Tested locally against the docker stack, not re-run in AWS.
+
 ### Known limits (new)
 
-- Replay after `OPTIMIZE` with an expired ledger entry duplicates rows. See the README Limits.
-- Overwriting a failed object and then redriving its message ingests it twice. See `deploy/terraform/README.md`.
+- Crash between commit and ledger `complete`, then `OPTIMIZE` before the retry: the retry duplicates the object. Not fixed. See the README Limits.
 
 ## [0.1.0] - 2026-12-18
 

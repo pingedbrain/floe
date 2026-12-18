@@ -2,9 +2,9 @@
 
 Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
 
-S3 (CloudTrail logs) → S3 notification (`AWSLogs/`) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (TTL `ttl`) + Glue Iceberg table in the warehouse bucket.
+S3 (CloudTrail logs) → S3 notification (`AWSLogs/`) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 
-Status: this configuration has been validated (`terraform fmt`, `terraform validate`). It has **not** been applied in AWS since the alarm and the redrive procedure were added, so the alarm has not been exercised.
+Status: this configuration has been validated (`terraform fmt`, `terraform validate`). It has **not** been applied in AWS since the alarm and the redrive procedure were added, so the alarm has not been exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
 
 Resource names use the `name_prefix` variable (default `floe-e2e-`). The Glue database is `floe_e2e` (Glue does not accept dashes). Every resource carries `purpose=<purpose_tag>` (default `floe-e2e`). The Glue database name is the `glue_database` variable (default `floe_e2e`).
 
@@ -39,7 +39,9 @@ aws sqs start-message-move-task --source-arn "$DLQ_ARN" --destination-arn "$INGE
 aws sqs list-message-move-tasks --source-arn "$DLQ_ARN"   # check status
 ```
 
-Redriven objects go through the same ledger, so objects already committed are skipped as duplicates. **Caveat (found in the ephemeral run):** the ledger key includes the S3 sequencer and the Parquet name includes the ETag of the notification. If you overwrite a failed key with a valid object and then redrive the original message, the content is ingested twice: the overwrite's notification and the redriven one carry different sequencers and ETags, so neither the ledger nor the deterministic path catches it. Redrive the messages, or fix the key, not both. Details in the Limits section of the root README.
+Redriven objects go through the same ledger, so objects already committed are skipped as duplicates.
+
+**Overwrite then redrive: fixed, tested locally, not re-run in AWS.** Found in the ephemeral run: the ledger key includes the S3 sequencer and the Parquet name includes the notified ETag. Before the fix, overwriting a failed key with a valid object and then redriving the original message ingested the content twice, because the GET read the new content. Now the object GET is conditional: `If-Match` with the notified ETag (quoted, as HTTP requires; no condition when the ETag is empty). If the key was overwritten, the GET returns 412, the old message is acked as `superseded` (no data file, no commit, counted under `DuplicateObjects` with reason `superseded`), and the overwrite's own notification ingests the new content. Other GET errors still fail and are retried as before. Details in the Limits section of the root README.
 
 Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK` about 5 minutes after the DLQ is empty.
 

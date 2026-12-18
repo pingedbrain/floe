@@ -236,7 +236,7 @@ Las notificaciones de S3 y SQS son **at-least-once**. Las defensas:
 
 1. **Path determinístico del Parquet:** `data/event_date=…/{sha256(source_key + etag)}.parquet`. Si se reprocesa, se sobrescribe el mismo archivo.
    - **Hallazgo del spike:** `fast_append` rechaza un path que la tabla ya referencia (`DataInvalid: Cannot add files that are already referenced by table`). Es una buena red de seguridad, pero **el Parquet ya se sobrescribió en S3 antes de que el commit lo rechace**. Si el reproceso genera contenido distinto (por ejemplo, otro `_floe_ingested_at`), el archivo commiteado queda con estadísticas que no le corresponden. Regla: **consultar el ledger *antes* de escribir el Parquet**, y tratar el error "already referenced" como "ya commiteado" (ack, no reintento).
-2. **Ledger en DynamoDB:** `PK = sequencer` del evento de S3. El `sequencer` es único por cada escritura de un objeto, así que una reescritura de la misma key se toma como evento nuevo. Va con un `UpdateItem` condicional (`attribute_not_exists(pk) OR completed = false`) y TTL de pocos días. `completed` pasa a `true` después del commit. Si la condición falla, es un duplicado y se descarta. Es el mismo patrón de Matano (`lib/rust/shared/src/duplicates_util.rs`, Apache 2.0): ~50 líneas, sin máquina de estados.
+2. **Ledger en DynamoDB:** `PK = sha256(bucket|key|sequencer)` del evento de S3. El `sequencer` es único por cada escritura de un objeto, así que una reescritura de la misma key se toma como evento nuevo. Va con un `UpdateItem` condicional (`attribute_not_exists(pk) OR completed = false`) y sin TTL (las entradas no vencen; ver `docs/compaction.md`). `completed` pasa a `true` después del commit. Si la condición falla, es un duplicado y se descarta. Es el mismo patrón de Matano (`lib/rust/shared/src/duplicates_util.rs`, Apache 2.0): ~50 líneas, sin máquina de estados. El GET de la notificación usa `If-Match` con su ETag: si el objeto fue sobrescrito (412), el mensaje se ackea como `superseded` sin escribir ni commitear, porque la sobrescritura tiene su propia notificación. Probado localmente, no en AWS.
 3. **Snapshot summary:** cada commit guarda en las propiedades del snapshot (`set_snapshot_properties`) un rango o hash de lo que commiteó. Si DynamoDB y el catálogo quedan desincronizados (un crash entre los dos), se reconcilia leyendo los snapshots.
 
 ### 4.5 Archivos chicos y compactación
@@ -304,7 +304,7 @@ El módulo `floe` crea:
 - Las notificaciones del bucket de origen (o EventBridge si el bucket ya tiene notificaciones).
 - SQS estándar con su DLQ, SQS FIFO para commits y redrive policy.
 - Lambdas `floe-ingest` (concurrencia máxima configurable) y `floe-commit` (reserved concurrency = 1).
-- Tabla DynamoDB `floe-ledger` on-demand, con TTL.
+- Tabla DynamoDB `floe-ledger` on-demand, sin TTL.
 - Table bucket de S3 Tables + namespace + tabla, o base de datos de Glue + tabla.
 - Roles IAM de mínimo privilegio (lectura del prefijo de origen, escritura del warehouse, `s3tables:*` o `glue:*` acotados).
 - Alarmas de CloudWatch: DLQ > 0, edad del mensaje más viejo en SQS, errores de commit y archivos sin commitear con más de X minutos.
