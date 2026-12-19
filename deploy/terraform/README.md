@@ -24,6 +24,8 @@ terraform apply -var create_trail=true   # create_trail=false: no CloudTrail tra
 
 The state is local (`terraform.tfstate`, gitignored). Do not commit it.
 
+A new notification can take about five minutes to start working, and S3 does not resend what it missed. About ten minutes after the first apply, or after changing `source_events`, run `floe backfill` for today's date (see the root README).
+
 ## Existing source bucket
 
 Set `source_bucket` to read CloudTrail logs from a bucket you already have. floe then never creates, changes or destroys that bucket. Choose how its object events reach the queue with `source_events` (required with `source_bucket`, rejected without it):

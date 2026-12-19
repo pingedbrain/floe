@@ -93,7 +93,13 @@ iceberg-rust's own duplicate check. Each cell is one floe invocation with **one 
   longer, so only the trend carries over. What still grows is the size of the manifest list and of
   `metadata.json`. `OPTIMIZE` and snapshot expiry ([`compaction.md`](compaction.md)) are the answer to that.
 - A live run in AWS showed the old behaviour from the start: billed duration went from about 750 ms to
-  947 ms over the first 22 commits. The new code has not been measured in AWS.
+  947 ms over the first 22 commits. After 42 invocations it was
+  about 1,134 ms, with 804 ms of commit. The new code then took over the same table: about 586 ms billed and 346 ms
+  of commit (medians of the last 5 warm invocations of each, 512 MB, one object per commit, 19 Dec 2026).
+  It is about an hour of data, so it does not show yet how the time behaves over weeks.
+- On that live table, sending every object again (53 notifications) skipped the 52 already ingested and added the one
+  that S3 had never notified (see "After the first apply" in the README). Compared event by event with the
+  source files: 54 objects, 3,746 events, 0 missing, 0 repeated.
 
 ## Cost
 

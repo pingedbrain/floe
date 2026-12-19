@@ -111,6 +111,14 @@ created. Full variable list and the destroy procedure are in
 throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
 creates it, not Terraform).
 
+### After the first apply: catch up once
+
+A new S3 notification can take about five minutes to start working, and S3 does not resend what it
+missed (AWS documents the delay for EventBridge; we also saw it with the direct queue). In a live test, an object written three
+minutes after the notification was created never produced a message, and no alarm can see that. Wait
+about ten minutes, then run [`floe backfill`](#backfill-objects-that-already-exist) for today's date.
+Objects already ingested are skipped, so it adds only what is missing.
+
 ### Existing bucket
 
 If CloudTrail already writes to a bucket you own, point floe at it. floe then never creates, changes
