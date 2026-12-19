@@ -1,0 +1,8 @@
+# On top of crates/floe/docker-compose.yml for bench/commit_growth.sh: objects in memory, so growing a
+# table to 1000 commits takes seconds and the disk does not show in the timings.
+services:
+  s3:
+    tmpfs: ["/data:mode=1777"]
+    # The old duplicate check opened one connection per manifest at once; with the default of 1024
+    # files the server answers 500 at 1000 commits.
+    ulimits: { nofile: 65536 }

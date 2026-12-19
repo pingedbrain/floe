@@ -6,7 +6,7 @@ services:
     environment:
       RUSTFS_ACCESS_KEY: admin
       RUSTFS_SECRET_KEY: password
-    ports: ["9000:9000"]
+    ports: ["${FLOE_S3_PORT:-9000}:9000"]
 
   rest:
     image: apache/iceberg-rest-fixture:latest
@@ -19,7 +19,7 @@ services:
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://s3:9000
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
-    ports: ["8181:8181"]
+    ports: ["${FLOE_REST_PORT:-8181}:8181"]
 
 # Create the bucket once after `up`:
 #   curl -s -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse
