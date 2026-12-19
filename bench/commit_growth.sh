@@ -2,7 +2,7 @@
 # S3 and catalog requests, and duration, of one floe batch after 10, 100, 500 and 1000 commits.
 # Counts are real (bench/count_proxy.py sits in front of both servers); durations skip the proxy.
 # Needs docker. Starts the stack of scripts/e2e-local.sh on other ports with storage in memory, and
-# removes it at the end. One variant per run, about a minute after the build:
+# removes it at the end. One variant per run, one to three minutes after the build:
 #   bench/commit_growth.sh                          # this tree
 #   FLOE_REV=<git rev> bench/commit_growth.sh       # floe at another revision, same harness
 set -euo pipefail

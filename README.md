@@ -19,11 +19,11 @@ usually means one of these:
 | Firehose to Iceberg | Per GB ingested ($0.045 to $0.075 list price in us-east-2, first tier); no 5 KB rounding for Iceberg destinations | Needs a Lambda to read S3 and feed Firehose |
 | CloudWatch unified data management | Delivery and ingestion into CloudWatch Logs, tables in managed S3 Tables | Managed, but you buy into CloudWatch pricing and the log path |
 | Matano | Open source SIEM (Rust + Lambda + Iceberg) | Full SIEM: normalization, detections, alerts. Its Iceberg commit ran on the JVM. Not maintained since January 2025 |
-| **floe** | Compute and requests only (Lambda arm64, SQS, DynamoDB, S3, Glue catalog) | Does one thing: ingest to Iceberg. You run it in your account |
+| **floe** | Per object and per commit, not per GB (Lambda arm64, SQS, DynamoDB, S3, Glue catalog) | Does one thing: ingest to Iceberg. You run it in your account. Many tiny objects cost more per GB |
 
 floe is not a SIEM and does not normalize to OCSF. It is Rust from the event handler to the Iceberg
 commit (no JVM), it keeps the raw CloudTrail schema with typed columns, and it leaves the cost on your
-AWS bill where you can see it. The benchmark below measures what that costs.
+AWS bill where you can see it. [Cost](#cost) below says what that is.
 
 Non-goals for v1: OCSF normalization, query serving, multi-cloud.
 
@@ -59,8 +59,8 @@ What is in the code today:
 - `crates/floe-cloudtrail`: CloudTrail parsing (`parse.rs`), Arrow schema (`schema.rs`), error types.
 - `crates/floe`: the Lambda, and `floe backfill` (same binary). `backfill.rs` (discover and send existing objects), `handler.rs` (SQS batch, per-record failures), `key.rs` (S3 key
   decoding; digests and Insights files are skipped by path segment, never by substring), `process.rs`
-  (claim, read, write, commit, complete), `sink.rs` (Iceberg table load/create, `fast_append`),
-  `ledger.rs` (DynamoDB claim/complete), `metrics.rs` (skip and duplicate counters as EMF lines).
+  (claim, read, write, commit, complete), `sink.rs` (Iceberg table load/create, duplicate check, `fast_append`),
+  `ledger.rs` (DynamoDB claim/complete), `metrics.rs` (counters as JSON log lines, optionally EMF).
 - `deploy/terraform`: the whole AWS stack (bucket, notification, queues, ledger, Glue database, Lambda, IAM).
 - `bench/`: synthetic CloudTrail generator and the benchmark runner (see `docs/benchmark.md`).
 - `examples/queries.sql`: Athena queries.
@@ -136,9 +136,12 @@ notification filter and the IAM read policy.
 ### Backfill: objects that already exist
 
 `floe backfill` sends one synthetic S3 notification per existing CloudTrail object to the backfill
-queue (`backfill_queue_url`). The same Lambda ingests them, with a concurrency cap of 2.
+queue (`backfill_queue_url`). The same Lambda ingests them, with a concurrency cap of 2. The queue and
+its consumer exist only with `backfill_enabled = true` (off by default, because an idle consumer polls
+SQS all the time). Turn it off again when the queue is empty.
 
 ```bash
+terraform -chdir=deploy/terraform apply -var backfill_enabled=true   # plus your usual variables
 QUEUE=$(terraform -chdir=deploy/terraform output -raw backfill_queue_url)
 floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE" --dry-run
 floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE"   # asks first
@@ -150,6 +153,9 @@ floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$Q
   estimate comes from one benchmark run with small synthetic objects ([`docs/benchmark.md`](docs/benchmark.md)).
   It is not exact.
 - Objects in GLACIER or DEEP_ARCHIVE cannot be read. They are counted and not sent.
+- Objects that floe 0.1.0 ingested are not in the ledger under their current key: set
+  `full_duplicate_check = true` while you backfill over them (see [Limits](#limits)).
+- If the queue accepts nothing from the first batch, the command stops and says so.
 - A re-run is safe: the ledger skips objects already committed. Rejected sends are retried a few
   times; the command exits non-zero with the count of notifications not sent.
 - Organization trails (`AWSLogs/<org-id>/<account>/CloudTrail/...`) and custom prefixes (`--prefix`)
@@ -187,8 +193,30 @@ compressed, and a few of about 5 MB). Full method, raw numbers and the cost tabl
 
 - **Throughput:** 97 objects/min (100-object burst), 253/min (1,000), 323/min (5,000), at 512 MB with 2 Lambdas. Before batching commits it was 5.3/min.
 - **Correctness:** 6,100 of 6,100 objects committed exactly once (4,546,351 rows, no duplicates, no partial objects). DLQ empty, no Lambda errors or throttles. 3 commit conflicts in total, all retried by iceberg-rust.
-- **Cost:** about $0.022 per GB of raw CloudTrail, about $0.26 per month for a typical account (288 objects/day), before storage.
 - **How:** one Iceberg `fast_append` per SQS batch (up to 100 objects) and at most 2 concurrent writers. The first run, one commit per object with 10 writers, lost 181 of 1,000 objects to commit conflicts. Both rounds are in `docs/benchmark.md`.
+
+## Cost
+
+us-east-2 list prices, 512 MB, before storage, Athena, CloudWatch Logs and free tiers. Computed by
+[`bench/cost_model.py`](bench/cost_model.py), which marks each input as measured or assumed.
+
+| Objects per day | Objects per commit | USD per million objects | USD per month, with idle polling |
+|---|---|---|---|
+| 288 (one account and region, one object every 5 min) | 1 | 33.7 | 0.40 |
+| 2,880 | 1 | 33.7 | 3.02 |
+| 28,800 | 10 | 10.9 | 9.51 |
+| 288,000 | 100 | 8.7 | 75.01 |
+
+- **Cost per GB depends mostly on the size of your objects**, because almost everything is charged per
+  object or per commit. At one object per commit it is about $0.02 per raw GB with 1.4 MB of JSON per
+  object, and about $0.67 with 50 KB, close to what Security Lake charges. Look at your object count.
+- The cost of a commit does not grow with the number of earlier commits: a new object reads no old
+  manifest (measured at 10 to 1,000 commits, see [`docs/benchmark.md`](docs/benchmark.md)). Before, each commit read them
+  all: about $15 of S3 GETs in the first month at 288 commits a day, and more every month after.
+- `custom_metrics_enabled` (off) publishes floe's counters as CloudWatch custom metrics: $0.30 per
+  metric per month after the account's first 10, and floe emits at least 5. The same values are always
+  in the log as JSON lines. The DLQ alarm does not need them.
+- `backfill_enabled` (off) adds about $0.11 per month of idle polling beyond the SQS free tier.
 
 ## Development
 
@@ -196,6 +224,7 @@ compressed, and a few of about 5 MB). Full method, raw numbers and the cost tabl
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features floe/test-hooks -- -D warnings
 cargo test --workspace --features floe/test-hooks   # E2E tests are #[ignore]d
+bench/commit_growth.sh          # requests and duration per commit as the table grows (needs docker)
 scripts/e2e-local.sh            # local E2E: needs docker compose up (see crates/floe/docker-compose.yml)
 ```
 
@@ -207,12 +236,12 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
-- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested is protected only by the deterministic Parquet path (the commit sees the file is already in the table). After `OPTIMIZE` rewrote that file, a replay adds its rows again. See [CHANGELOG](CHANGELOG.md).
+- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. See [CHANGELOG](CHANGELOG.md).
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
 - The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm was exercised in an earlier ephemeral run (alarm to `ALARM`, then `OK`). The redrive procedure was exercised again in the 2026-12-19 run. The ledger TTL is disabled in AWS (`describe-time-to-live`: DISABLED).
 - Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.
 - **Duplicates after `OPTIMIZE` and ledger expiry: fixed, and re-run in AWS with 0 new rows.** Ledger entries no longer expire (the DynamoDB TTL is off), so a replay after `OPTIMIZE` finds its completed entry and adds nothing. Before the fix, in AWS: a replay of an object whose entry had expired (7-day TTL) after `OPTIMIZE` duplicated its rows (+391 rows for one object). Storage estimate, not measured: about 100k small items per year for a typical account. See [`docs/compaction.md`](docs/compaction.md).
-- **Residual case, not fixed.** An object whose commit succeeded but whose ledger entry was never marked completed (a crash between commit and complete) stays pending. If `OPTIMIZE` rewrites its file before the retry, the retry commits the object again.
+- **Residual case, narrower but not closed.** An object whose commit succeeded but whose ledger entry was never marked completed (a crash between commit and complete) stays pending. If `OPTIMIZE` rewrites its file before the retry, the retry still finds the removed file's entry in the table and adds nothing (tested locally, with pyiceberg doing the rewrite). Another `OPTIMIZE`, or any writer that drops entries of removed files, erases that trace, and then the retry commits the object again.
 - **Overwrite then redrive duplicates: fixed, and re-run in AWS: the content is present once.** The object GET is conditional on the notified ETag (`If-Match`). If the key was overwritten after the notification, the GET returns 412 and the old message is acked as `superseded` (no data file; counted as `DuplicateObjects` with reason `superseded`). The overwrite's own notification ingests the new content. Before the fix, in AWS, the redriven old message ingested the new content a second time. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
 - The benchmark is one account, one region, one run per configuration.
 

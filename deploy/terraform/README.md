@@ -53,11 +53,19 @@ Other options for an existing bucket:
 
 ## Backfill queue
 
-`backfill_queue_url` is a second queue for `floe backfill` (see the root README). It feeds the same Lambda with its own event source mapping capped at 2 Lambdas, so a backfill cannot take all the writers from live ingestion. It shares the DLQ. Redrive is the same as for the ingest queue.
+Off by default. With `backfill_enabled = true` the module creates a second queue, `backfill_queue_url`, for `floe backfill` (see the root README), together with its consumer, so a backfill cannot be sent to a queue that nobody reads. An idle event source mapping makes about 380 empty SQS receives per hour (about $0.11 per month at list price), so turn it off when you are done: **only when the queue is empty**, because that deletes the queue and any notification in it (a re-run of `floe backfill` sends them again). It feeds the same Lambda with its own event source mapping capped at 2 Lambdas, so a backfill cannot take all the writers from live ingestion. It shares the DLQ. Redrive is the same as for the ingest queue.
+
+## Cost options
+
+| Variable | Default | Turn it on |
+|---|---|---|
+| `backfill_enabled` | `false` | While you run `floe backfill`. |
+| `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 5 (one per metric name and reason). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
+| `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, so turn it off afterwards. |
 
 ## Alarm on the DLQ
 
-`aws_cloudwatch_metric_alarm.dlq_not_empty` fires when the DLQ holds one or more messages (`ApproximateNumberOfMessagesVisible > 0`, one 5-minute period). Each DLQ message is an S3 object that failed five receives. Set `alarm_sns_topic_arn` to an SNS topic to get a notification; leave it null and the alarm only changes state.
+`aws_cloudwatch_metric_alarm.dlq_not_empty` uses SQS's own metrics (not `custom_metrics_enabled`) and fires when the DLQ holds one or more messages (`ApproximateNumberOfMessagesVisible > 0`, one 5-minute period). Each DLQ message is an S3 object that failed five receives. Set `alarm_sns_topic_arn` to an SNS topic to get a notification; leave it null and the alarm only changes state.
 
 ## Redrive (after the cause is fixed)
 

@@ -104,7 +104,7 @@ Las entradas del ledger no vencen: se quitó el TTL de DynamoDB (`ttl` deshabili
 
 - Costo: estimación, no medida. Unos 100k ítems chicos por año para una cuenta típica.
 - Antes del fix, en AWS: un replay con entrada vencida después de OPTIMIZE duplicó el objeto (tabla de arriba). Ese dato queda como historia.
-- Caso residual, no corregido: un objeto cuyo commit se hizo pero cuya entrada quedó pendiente (crash entre commit y `complete`). Si OPTIMIZE reescribe ese archivo antes del reintento, el reintento lo vuelve a commitear y duplica. No hay forma de detectarlo sin escanear la tabla.
+- Caso residual, no corregido: un objeto cuyo commit se hizo pero cuya entrada quedó pendiente (crash entre commit y `complete`). Si OPTIMIZE reescribe ese archivo antes del reintento, desde 0.2.0 el reintento encuentra la entrada borrada del path viejo en el snapshot actual y no duplica (probado localmente con pyiceberg, no con Athena). Si otro OPTIMIZE descarta ese manifest antes del reintento, duplica.
 
 ## Cuándo compactar
 

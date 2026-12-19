@@ -14,7 +14,7 @@ commit per SQS batch, 2 Lambdas, batches of up to 100; commit `302f961`, see `do
 | 5,000 objects | not run | | **323** | **5,000 / 0** | 58 commits, 2 conflicts |
 
 - **After:** every object of 6,100 committed exactly once. Athena `count(*)` = `count(distinct event_id)` = 4,546,351 = generator total. Per object, 6,100 of 6,100 have exactly their expected rows.
-- **Cost after:** about **$0.022 per GB raw**, about $0.26/month for a typical account (288 objects/day). Lambda compute fell from 10.6 to about 0.1 GB-s per object; request costs (assumed, not measured) now dominate.
+- **Cost after:** Lambda compute fell from 10.6 to about 0.1 GB-s per object; requests now dominate. See [Cost](#cost): about $8.7 per million objects in batches of 100, about $34 per million at one object per commit.
 - No Lambda errors, no throttles, no failed records, DLQ empty, peak concurrency 2 (the cap).
 
 **Why it worked:** before, each object was one compare-and-swap on the table pointer, with 10 writers racing. After, a batch of up to 100 objects is one `fast_append`, and only two writers exist. Conflicts went from 693 failed records to 3 retried-and-succeeded commits in 6,100 objects.
@@ -31,7 +31,7 @@ Config: 512 MB, timeout 300 s, `batch_size=100`, batch window 30 s, ESM `maximum
 
 Notes:
 - Conflicts and retries come from floe's EMF counters (`CommitConflicts`, `CommitRetries`, `BatchObjects`, `BatchCommitMs`), collected by `bench/collect.py`.
-- Commit time grows with table history (2.1 s p50 by the 5,000 run, 73 snapshots in): manifests accumulate. Compaction and snapshot expiry (`docs/compaction.md`) will matter for long-lived tables.
+- Commit time grew with table history (2.1 s p50 by the 5,000 run, 73 snapshots in). One cause, the duplicate check that read every manifest on every commit, is removed in 0.2.0 (see "Cost of a commit as the table grows"). Not re-run in AWS.
 - Throughput is bounded by 2 writers × batch processing time, not by commits. Raising `max_concurrency` is the knob; it trades back some conflicts.
 - `bench/verify_rows.py` had a paging bug (it dropped the first row of every result page after the first). It explains the "1 missing" object seen at first and likely the 4-row drift in the before round. Fixed.
 
@@ -71,23 +71,62 @@ Notes on the table:
 | B, 512 MB, 1000 objects (includes retries) | 21,232 | 10,616 | 10.6 |
 | C, 1024 MB, 100 objects (includes retries) | 1,713 | 1,713 | 17.1 |
 
+## Cost of a commit as the table grows (19 Dec 2026, local)
+
+Measured with `bench/commit_growth.sh` on the local stack (RustFS in memory and the Iceberg REST
+catalog). A proxy in front of both servers counts the requests. "Before" is commit `6eddf64`, which used
+iceberg-rust's own duplicate check. Each cell is one floe invocation with **one object**.
+
+| Commits in the table | S3 GETs, before | S3 GETs, after | Table loads, before / after | Duration, before | Duration, after |
+|---|---|---|---|---|---|
+| 10 | 13 | 2 | 4 / 2 | 100 ms | 91 to 100 ms |
+| 100 | 103 | 2 | 4 / 2 | 124 ms | 84 to 92 ms |
+| 500 | 503 | 2 | 4 / 2 | 200 ms | 99 ms |
+| 1,000 | 1,003 | 2 | 4 / 2 | 308 ms | 116 to 174 ms |
+
+- With **10 objects** in the batch: before, 13 table loads and one GET per manifest; after, 2 table loads and none.
+- The two GETs left are the source object and the manifest list, which `fast_append` copies.
+- Both: 3 S3 PUTs by floe (Parquet, manifest, manifest list). The fourth PUT, `metadata.json`, is made by
+  the REST server here and by floe itself with Glue, where every table load is also a GET of `metadata.json`.
+- Durations are the median of 7 invocations, without the proxy: one run before, two runs after, on a busy
+  desktop, so read the trend and not the digits. The request counts were equal in both runs. Storage here answers in 1 to 2 ms; S3 takes
+  longer, so only the trend carries over. What still grows is the size of the manifest list and of
+  `metadata.json`. `OPTIMIZE` and snapshot expiry ([`compaction.md`](compaction.md)) are the answer to that.
+- A live run in AWS showed the old behaviour from the start: billed duration went from about 750 ms to
+  947 ms over the first 22 commits. The new code has not been measured in AWS.
+
 ## Cost
 
-List prices, us-east-2: Lambda arm64 $0.0000133334/GB-s; SQS standard $0.40/M requests; DynamoDB on-demand $1.25/M write units; S3 Standard PUT $0.005/1000, GET $0.0004/1000; Glue Data Catalog 1M requests/month free, then (assumed) $1.00/M; S3 storage $0.023/GB-month.
+List prices, us-east-2: Lambda arm64 $0.0000133334/GB-s and $0.20/M requests; SQS standard $0.40/M requests; DynamoDB on-demand $0.625/M write units (AWS price list, 2026-12-19; earlier versions of this page used $1.25); S3 Standard PUT $5/M, GET $0.40/M; Glue Data Catalog (assumed) $1.00/M after 1M free per month.
 
-Per-object request assumptions (not measured, see `bench/cost_model.py`): 1.5 SQS requests, 2.5 DynamoDB write units, 4 S3 PUT, 3 S3 GET, 4 Glue requests. Lambda GB-s is measured.
+| | What | Requests | USD per million |
+|---|---|---|---|
+| Per object | Ledger claim and complete | 2 write units (measured) | 1.25 |
+| | Parquet file | 1 S3 PUT (measured; one per UTC day in the object) | 5.00 |
+| | Source object | 1 S3 GET (measured) | 0.40 |
+| | Notification | 1 SQS request (assumed) | 0.40 |
+| Per commit | Manifest, manifest list, `metadata.json` | 3 S3 PUTs (measured, so N + 3 for a batch of N) | 15.00 |
+| | Manifest list, `metadata.json` | 4 S3 GETs (1 measured, 3 read from the code) | 1.60 |
+| | Catalog | 4 Glue requests (2 measured as table loads, 2 read from the code) | 4.00 |
+| | Receive, delete, invocation | 2 SQS requests per 10 objects (assumed) and 1 Lambda request | 1.00 and up |
+| Lambda time | One object alone | 750 ms billed (measured live, small table), 512 MB assumed | 5.00 |
+| | Each object in a batch of 100 | 0.097 GB-s (measured above) | 1.29 |
+| Idle | Event source mapping | about 380 empty receives per hour (measured) | $0.11 per month each |
 
-| Scenario | Lambda per object (µUSD) | Requests per object (µUSD) | USD per GB raw | USD per month, 288 obj/day |
-|---|---|---|---|---|
-| 512 MB, measured under conflicts | 141.4 | 28.9 | **$0.122** | **$1.47** |
-| 1024 MB, measured under conflicts | 228.1 | 28.9 | $0.184 | $2.22 |
-| **512 MB, one commit per batch (measured, after)** | 1.4 | 28.9 | **$0.022** | **$0.26** |
+`python3 -I bench/cost_model.py` adds them up:
 
-- The per-object request assumptions were written for one commit per object (4 S3 PUTs, 4 Glue requests). With one commit per batch, metadata PUTs and the commit are shared by up to 100 objects, so the request column is now an overestimate.
-- A typical account (288 objects/day, 30 days): 12 GB raw and 1.24 GB gz per month. Storage adds about $0.03 per month of data, cumulative.
-- Glue requests are inside the free tier for a typical account, so the table is slightly conservative.
-- Not included: Athena query cost, Iceberg compaction (see `docs/compaction.md`, not implemented), CloudWatch Logs ingestion, SQS/DynamoDB free tiers, data transfer.
-- Security Lake list price for comparison (`docs/design.md` §2): $0.785 per GB. The benchmark is on raw bytes, the basis Security Lake charges on.
+| Objects per day | Objects per commit | USD per million objects | USD per month (30 days), with idle polling |
+|---|---|---|---|
+| 288 | 1 | 33.7 | 0.40 |
+| 2,880 | 1 | 33.7 | 3.02 |
+| 28,800 | 10 | 10.9 | 9.51 |
+| 288,000 | 100 | 8.7 | 75.01 |
+
+- **There is no single cost per GB.** Almost everything is charged per object or per commit, so it depends mostly on the size of the objects. At one object per commit: $0.67 per raw GB with 50 KB of JSON per object, $0.067 with 500 KB, $0.024 with the 1,393 KB average of this benchmark. The same arithmetic holds Lambda time constant, so it is low for large objects. Security Lake's list price is $0.785 per GB (`docs/design.md` §2): with objects under about 45 KB raw, one per commit, floe is not cheaper.
+- Objects per commit assume that objects arrive evenly and the default 30 s batch window. A longer `batch_window_s` (up to 300) means fewer commits and more delay.
+- What the 0.2.0 changes remove, for a new table with 288 one-object commits a day and manifests never merged: 37 million manifest GETs in the first month, **$14.93**, growing every month; $0.11 of idle polling of the backfill mapping; $1.50 of custom metrics (5 metrics at $0.30, if the account already uses its 10 free ones).
+- Storage adds about $0.03 per month of data for 288 objects a day of this benchmark's average size (143.6 KB gz), cumulative.
+- Not included: Athena, compaction, CloudWatch Logs ingestion, the DLQ alarm ($0.10 per month after 10 free alarms), free tiers, data transfer. SQS and Glue each have 1M free requests per month, which covers the idle polling and a small account's catalog calls.
 
 ## Problems found (before) and status
 
@@ -97,7 +136,7 @@ Per-object request assumptions (not measured, see `bench/cost_model.py`): 1.5 SQ
 4. **Account concurrency quota is 10.** *Status: Moot with `maximum_concurrency=2`.* Lambda throttled 128 times in B. Any real throughput number depends on this quota. Raising it is a request to AWS, out of scope here.
 5. **Invocations approach the 60 s timeout.** *Status: Max invocation 31 s of 300 s.* Timeouts count as errors and re-deliver the whole batch.
 6. **Memory did not help.** 1024 MB was slower than 512 MB in this run, because time goes to waiting on commits, not CPU.
-7. **Floe does not log retries or conflicts as metrics.** *Status: Fixed: EMF `CommitConflicts`, `CommitRetries`, `CommitFailures`, `BatchObjects`, `BatchCommitMs`.* The numbers above come from failure lines and CloudWatch, not from floe counters.
+7. **Floe does not log retries or conflicts as metrics.** *Status: Fixed: log counters (EMF then, opt-in since 0.2.0) `CommitConflicts`, `CommitRetries`, `CommitFailures`, `BatchObjects`, `BatchCommitMs`.* The numbers above come from failure lines and CloudWatch, not from floe counters.
 
 ## Caveats
 

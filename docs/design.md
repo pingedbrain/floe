@@ -29,19 +29,20 @@ Alternativas: `trailberg`, `calving` (cuando un glaciar suelta un iceberg), `fer
 | Security Lake | $0.75 (ingesta CloudTrail) + $0.035 (normalización) = **$0.785** | Incluye OCSF, multi-cuenta y suscriptores. S3, Glue, Lambda y demás se cobran aparte |
 | Firehose → Iceberg | **$0.045 a $0.075** | Corregido el 19/12/2026: para Iceberg no hay redondeo a 5 KB (página de precios de Firehose). La lista de precios de us-east-2 muestra las dos tarifas. Necesita una Lambda que lea S3 y alimente Firehose |
 | CloudWatch unified data management (dic. 2025) | $0.25 (entrega de CloudTrail a CloudWatch Logs) + ingesta de CloudWatch Logs | Expone los logs como tablas Iceberg en S3 Tables administradas, sin cargo extra de storage. **Es el competidor administrado más directo** |
-| floe (Rust, arm64) | **~$0.001** de cómputo (estimado, **a validar con el benchmark**) | Más requests de S3 y compactación |
+| floe (Rust, arm64) | Depende del tamaño de los objetos (ver abajo) | Cobra por objeto y por commit: cómputo, requests de SQS, DynamoDB, S3 y Glue |
 
 > Dato de contexto: **CloudTrail Lake no acepta clientes nuevos desde el 31/05/2026**. AWS recomienda CloudWatch como reemplazo.
 
-Estimado por mes (sin storage ni compactación):
+floe no cobra por GB sino **por objeto y por commit**, así que no hay un único $/GB: depende sobre todo del tamaño de los objetos. Con los precios de lista de us-east-2 (sin storage, Athena ni free tiers; `bench/cost_model.py` marca qué está medido y qué es supuesto):
 
-| Volumen | Security Lake | Firehose | floe (benchmark: $0.022/GB) |
-|---|---|---|---|
-| 100 GB | ~$79 | ~$4.5 a $7.5 | ~$2.2 |
-| 1 TB | ~$785 | ~$45 a $75 | ~$22 |
-| 10 TB | ~$7.850 | ~$450 a $750 | ~$220 |
+| Caso | USD por millón de objetos | USD por mes, con el polling de SQS |
+|---|---|---|
+| 288 objetos por día, un objeto por commit | 33.7 | 0.40 |
+| 288.000 objetos por día, 100 por commit | 8.7 | 75.01 |
 
-Corregido el 19/12/2026. La estimación previa al benchmark (~$0.80 por TB para floe, ~$4 para Python) contaba solo el cómputo del parseo. En el número de floe el cómputo está medido y los requests son supuestos. Python no se midió.
+Con un objeto por commit, eso equivale a unos $0.67 por GB sin comprimir si cada objeto trae 50 KB de JSON y a $0.024 si trae 1,4 MB. Con objetos de menos de ~45 KB sin comprimir, de a uno por commit, Security Lake no es más caro.
+
+Corregido el 19/12/2026: la versión anterior daba un solo número por GB y usaba $1.25 por millón de escrituras de DynamoDB (son $0.625). La estimación previa al benchmark contaba solo el cómputo del parseo. Python no se midió.
 
 Supuestos de la estimación previa: Rust procesa ~30 MB/s y Python ~6 MB/s, sin comprimir, con 1.769 MB de memoria (1 vCPU) en arm64.
 Hay una referencia pública que hace casi lo mismo (stream de 1 GB de logs JSON comprimidos desde S3, descomprimir y parsear): Rust y Go tardan **~2 s**, Python **~12 s** (~6x), y los cold starts promedian ~30 ms en Rust contra ~325 ms en Python (scanner.dev). Ese benchmark no escribe Parquet ni hace commits, así que el nuestro va a dar números más bajos.
@@ -416,7 +417,7 @@ Medirlo con **tags de costo** (`floe:bench-run=<id>`) y esperar las 24–48 h qu
 El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un `fast_append` por objeto con hasta 10 Lambdas sobre la misma tabla dio 5,3 obj/min con 100 objetos y, con 1000, 693 `CatalogCommitConflicts`, 266 mensajes a DLQ y 181 objetos nunca comprometidos. Cambios:
 - **Un commit por invocación:** se escriben todos los objetos del lote (claim, GET, Parquet con path determinístico) y se hace un único `fast_append`; después `complete` por objeto. Si el commit dice "already referenced", se descartan esos archivos y se reintenta con el resto: el replay de cualquier subconjunto no duplica.
 - **Pocos escritores:** ESM `scaling_config.maximum_concurrency = 2` (mínimo de AWS), `batch_size = 100`, ventana 30 s, timeout 300 s; la visibilidad de la cola sigue siendo 6 × (timeout + ventana).
-- **Reintentos de iceberg-rust, no propios:** `Transaction::commit` ya reintenta errores retryable según `commit.retry.*`; floe fija esas propiedades al crear la tabla (10 reintentos, 100 ms–10 s, tope 120 s; el default de 30 min excede cualquier Lambda). Un `Catalog` envoltorio cuenta intentos y conflictos para las métricas `CommitRetries`/`CommitConflicts`.
+- **Reintentos de iceberg-rust, no propios** (reemplazado por §8.8: el bucle ahora es de floe, con las mismas propiedades)**:** `Transaction::commit` ya reintenta errores retryable según `commit.retry.*`; floe fija esas propiedades al crear la tabla (10 reintentos, 100 ms–10 s, tope 120 s; el default de 30 min excede cualquier Lambda). Un `Catalog` envoltorio cuenta intentos y conflictos para las métricas `CommitRetries`/`CommitConflicts`.
 - Esto reemplaza, por ahora, al `floe-commit` separado de §4.2: con 2 escritores y lotes de 100 la contención es baja sin agregar otra Lambda ni FIFO.
 
 ## 8.7 Decisión: backfill y fuentes existentes (0.2.0)
@@ -426,6 +427,33 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 - **Listado acotado:** cada carpeta de región se lista una vez, paginada: `start_after` en el día `--from` y corte en la primera clave posterior a `--to` (las claves ordenan por día). Los dos extremos son inclusivos. Primero se cuenta (sin enviar) y después se confirma; el envío informa lo que la cola aceptó y lo que no, contado en el momento del envío.
 - **Estimaciones no exactas:** duración y costo salen de una sola corrida con objetos sintéticos chicos (docs/benchmark.md). Se muestran como estimación.
 - **Archivados:** GLACIER y DEEP_ARCHIVE no se pueden leer sin restaurar; se cuentan, se informan y no se envían.
+
+## 8.8 Decisión: chequeo de duplicados incremental (0.2.0)
+
+**Problema.** Por defecto, `fast_append` de iceberg-rust lee **todos** los manifests del snapshot actual en cada commit para ver si un archivo ya está. Cada commit agrega un manifest, así que el costo y la duración crecen con cada commit (medido en docs/benchmark.md).
+
+**Qué hace floe.** Desactiva ese chequeo (`with_check_duplicate(false)`) y hace el suyo:
+
+1. Carga la tabla una vez por lote, **antes del primer claim**. Es la *base*, y sirve también para escribir los Parquet.
+2. `Claim::New`: no hubo ningún intento antes del claim, y el claim es posterior a la base. Si otro intento commiteó el archivo, lo hizo en un commit posterior a la base. Alcanza con los manifests con número de secuencia mayor que el de la base. Si nadie commiteó, no se lee ninguno.
+3. `Claim::Resume`: un intento anterior pudo commitear en cualquier momento. Se leen todos los manifests del snapshot actual, solo en los lotes con algún Resume. El mismo objeto dos veces en un lote no cuenta: el segundo retoma el claim del primero.
+4. Cada intento de commit carga la tabla, chequea **esa** versión y commitea contra **esa** versión. `Transaction::commit` recarga la tabla por su cuenta, así que recibe un catálogo que devuelve la versión ya chequeada. El commit exige el UUID de la tabla y el snapshot actual de `main`: si alguien commiteó en el medio, el catálogo lo rechaza y floe carga, chequea y commitea de nuevo, con las propiedades `commit.retry.*`.
+
+**Por qué el rechazo es real.** REST: el servidor valida los requisitos y responde 409. Glue: `iceberg-catalog-glue` recarga la tabla, valida los requisitos contra ella y llama a `UpdateTable` con el `VersionId` que leyó, así que un commit entre la lectura y el update da `ConcurrentModificationException`. REST está probado localmente; Glue, leído en el código y no probado con este cambio.
+
+**Casos:**
+
+| Caso | Qué pasa |
+|---|---|
+| Dos entregas a la vez, A New y B Resume | La que commitea segunda ve el commit de la primera, antes o después de un rechazo |
+| El commit entró pero la respuesta se perdió y el reintento del SDK ve un conflicto | El segundo chequeo encuentra los archivos propios: ya referenciados |
+| Error ambiguo (5xx, timeout) | El lote falla, la entrada queda pendiente y la reentrega es un Resume |
+| `OPTIMIZE` entre la base y el commit | El chequeo recorre los snapshots desde el actual hasta la base y cuenta también las entradas borradas, así que ve el archivo aunque ya esté reescrito |
+| Crash entre commit y `complete`, después `OPTIMIZE` | El Resume cuenta las entradas borradas del snapshot actual. Cubre el caso hasta que otro `OPTIMIZE` descarte ese manifest |
+| Tabla borrada y recreada durante el lote | El UUID cambió: el lote falla, porque los archivos son de la tabla vieja, y la reentrega escribe en la nueva |
+| Tabla en formato v1 | No tiene números de secuencia: siempre el chequeo completo |
+
+**Protección que se pierde.** Un objeto que está en la tabla pero no en el ledger (ingerido por 0.1.0, o ledger perdido) parece nuevo, y su archivo puede estar en un manifest viejo. `full_duplicate_check` (`FLOE_FULL_DUPLICATE_CHECK`, apagado) vuelve a leer todos los manifests en cada commit. Hay que prenderlo mientras se reprocesan esos objetos.
 
 ## 9. Roadmap
 
