@@ -5,9 +5,11 @@ use serde::Deserialize;
 
 use crate::key::{KeyClass, classify, decode_key};
 use crate::metrics;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::process::{Deps, DupReason, Outcome, Prepared, prepare_object};
+use crate::sink::{BatchCommit, SinkError};
 
 #[derive(Debug, Deserialize)]
 pub struct S3Record {
@@ -105,7 +107,7 @@ pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
     }
 }
 
-/// One counted event: `name` under `reason`, emitted as an EMF line.
+/// One counted event: `name` under `reason`, printed by `metrics::line`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Count {
     pub name: &'static str,
@@ -126,17 +128,23 @@ pub struct CommitStats {
 /// Only failed messageIds are returned.
 pub async fn handle(deps: &Deps, event: SqsEvent) -> SqsBatchResponse {
     let (response, counts, stats) = run(deps, event).await;
+    let emit = |name: &str, reason: &str, value: f64, unit: &str| {
+        println!(
+            "{}",
+            metrics::line(deps.custom_metrics, name, reason, value, unit)
+        );
+    };
     for c in counts {
-        metrics::count(c.name, c.reason);
+        emit(c.name, c.reason, 1.0, "Count");
     }
     if let Some(s) = stats {
-        metrics::value("BatchObjects", "batch", s.objects as f64, "Count");
-        metrics::value("BatchCommitMs", "batch", s.commit_ms as f64, "Milliseconds");
-        metrics::value("CommitConflicts", "batch", s.conflicts as f64, "Count");
+        emit("BatchObjects", "batch", s.objects as f64, "Count");
+        emit("BatchCommitMs", "batch", s.commit_ms as f64, "Milliseconds");
+        emit("CommitConflicts", "batch", s.conflicts as f64, "Count");
         let retries = s.attempts.saturating_sub(1);
-        metrics::value("CommitRetries", "batch", retries as f64, "Count");
+        emit("CommitRetries", "batch", retries as f64, "Count");
         if s.failed {
-            metrics::count("CommitFailures", "batch");
+            emit("CommitFailures", "batch", 1.0, "Count");
         }
     }
     response
@@ -160,8 +168,10 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
     let mut failed = vec![false; event.records.len()];
     let mut pending: Vec<Pending> = Vec::new();
     let mut files = Vec::new();
-    // Layout is read once per batch, lazily: a batch of skips never loads the table.
-    let mut layout = None;
+    let mut resumed_files = HashSet::new();
+    // Loaded once per batch, before its first ledger claim: the duplicate check depends on that
+    // order. Lazily, so a batch of skips never loads the table.
+    let mut base = None;
 
     // All records are attempted, even after one fails. A message fails if any record did.
     for (i, message) in event.records.iter().enumerate() {
@@ -184,10 +194,10 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
                 });
                 continue;
             }
-            let l = match layout {
-                Some(l) => l,
-                None => match deps.sink.layout().await {
-                    Ok(l) => *layout.insert(l),
+            let table = match &base {
+                Some(t) => t,
+                None => match deps.sink.load().await {
+                    Ok(t) => &*base.insert(t),
                     Err(e) => {
                         eprintln!("failed {key}: {e}");
                         failed[i] = true;
@@ -195,17 +205,28 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
                     }
                 },
             };
-            match prepare_object(deps, l, &object.bucket, key, &object.etag).await {
+            match prepare_object(deps, table, &object.bucket, key, &object.etag).await {
                 Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
                     name: "DuplicateObjects",
                     reason: reason.as_str(),
                 }),
                 Ok(Prepared::Done(Outcome::Ingested { .. })) => {}
-                Ok(Prepared::Written { pk, files: f, .. }) => {
+                Ok(Prepared::Written {
+                    pk,
+                    files: f,
+                    resumed,
+                    ..
+                }) => {
+                    let paths: Vec<String> = f.iter().map(|d| d.file_path().into()).collect();
+                    // The same object twice in this batch resumes its own new claim, which is not
+                    // an earlier attempt: nothing of it was committed before `base`.
+                    if resumed && !pending.iter().any(|p| p.pk == pk) {
+                        resumed_files.extend(paths.iter().cloned());
+                    }
                     pending.push(Pending {
                         message: i,
                         pk,
-                        files: f.iter().map(|d| d.file_path().to_string()).collect(),
+                        files: paths,
                     });
                     files.extend(f);
                 }
@@ -217,10 +238,12 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
         }
     }
 
-    let stats = if pending.is_empty() {
-        None
-    } else {
-        Some(commit_pending(deps, files, &pending, &mut failed, &mut counts).await)
+    let stats = match &base {
+        Some(base) if !pending.is_empty() => {
+            let commit = deps.sink.commit_batch(base, files, &resumed_files);
+            Some(commit_pending(deps, commit, &pending, &mut failed, &mut counts).await)
+        }
+        _ => None,
     };
 
     let mut response = SqsBatchResponse::default();
@@ -236,7 +259,7 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
 /// every message with a pending object; the ledger stays pending and the replay is idempotent.
 async fn commit_pending(
     deps: &Deps,
-    files: Vec<iceberg::spec::DataFile>,
+    commit: impl Future<Output = Result<BatchCommit, SinkError>>,
     pending: &[Pending],
     failed: &mut [bool],
     counts: &mut Vec<Count>,
@@ -249,10 +272,7 @@ async fn commit_pending(
     let result = if deps.fault_before_commit() {
         Err("injected fault: before commit".to_string())
     } else {
-        deps.sink
-            .commit_batch(files)
-            .await
-            .map_err(|e| e.to_string())
+        commit.await.map_err(|e| e.to_string())
     };
     stats.commit_ms = started.elapsed().as_millis();
     let batch = match result {

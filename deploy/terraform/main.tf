@@ -442,6 +442,9 @@ resource "aws_lambda_function" "ingest" {
       FLOE_TABLE        = var.table_name
       FLOE_LEDGER       = "dynamodb"
       FLOE_LEDGER_TABLE = aws_dynamodb_table.ledger.name
+
+      FLOE_CUSTOM_METRICS       = tostring(var.custom_metrics_enabled)
+      FLOE_FULL_DUPLICATE_CHECK = tostring(var.full_duplicate_check)
     }
   }
 

@@ -166,3 +166,15 @@ variable "backfill_enabled" {
   type        = bool
   default     = false
 }
+
+variable "custom_metrics_enabled" {
+  description = "Publish floe's counters as CloudWatch custom metrics (EMF, namespace Floe). Off by default: the same values are always logged as JSON lines. CloudWatch charges $0.30 per metric per month after the first 10; floe emits at least 5, one per metric name and reason. The DLQ alarm does not use them."
+  type        = bool
+  default     = false
+}
+
+variable "full_duplicate_check" {
+  description = "Compare every new file with every manifest of the table on each commit, as 0.1.0 did. Off by default: its cost grows with the number of commits. Turn it on while the ledger does not know objects that are already in the table: after an upgrade from 0.1.0 while old messages are redriven or old objects are backfilled, or after the ledger table was lost or recreated."
+  type        = bool
+  default     = false
+}

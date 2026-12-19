@@ -177,3 +177,44 @@ run "invalid_trail_on_existing_bucket" {
 
   expect_failures = [var.create_trail]
 }
+
+run "cost_options_are_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_CUSTOM_METRICS == "false"
+    error_message = "custom metrics must be opt-in"
+  }
+  assert {
+    condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_FULL_DUPLICATE_CHECK == "false"
+    error_message = "the full duplicate check must be opt-in"
+  }
+  # No queue without a consumer: a backfill cannot be sent to a queue nobody reads.
+  assert {
+    condition     = length(aws_sqs_queue.backfill) == 0 && length(aws_lambda_event_source_mapping.backfill) == 0 && output.backfill_queue_url == null
+    error_message = "backfill queue and mapping must not exist by default"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.dlq_not_empty.namespace == "AWS/SQS"
+    error_message = "the DLQ alarm uses SQS metrics, not floe's custom metrics"
+  }
+}
+
+run "cost_options_can_be_turned_on" {
+  command = plan
+
+  variables {
+    custom_metrics_enabled = true
+    full_duplicate_check   = true
+    backfill_enabled       = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_CUSTOM_METRICS == "true" && aws_lambda_function.ingest.environment[0].variables.FLOE_FULL_DUPLICATE_CHECK == "true"
+    error_message = "both options must reach the Lambda"
+  }
+  assert {
+    condition     = length(aws_sqs_queue.backfill) == 1 && length(aws_lambda_event_source_mapping.backfill) == 1
+    error_message = "backfill_enabled creates the queue together with its consumer"
+  }
+}

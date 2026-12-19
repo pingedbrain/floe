@@ -1,13 +1,15 @@
 //! Iceberg sink: catalog, table bootstrap, deterministic Parquet write and `fast_append` commit.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
 use arrow_array::RecordBatch;
 use arrow_cast::cast;
-use iceberg::spec::{DataFile, Literal, PartitionKey, Struct, Transform, UnboundPartitionSpec};
+use iceberg::spec::{
+    DataFile, FormatVersion, Literal, PartitionKey, Struct, Transform, UnboundPartitionSpec,
+};
 use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
@@ -23,16 +25,18 @@ use iceberg_catalog_glue::GlueCatalogBuilder;
 use iceberg_catalog_rest::{REST_CATALOG_PROP_URI, RestCatalogBuilder};
 use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
 use parquet::file::properties::WriterProperties;
+use tokio::task::JoinSet;
 
 use crate::{CatalogKind, Config};
 use floe_cloudtrail::day_label;
 
-const ALREADY_REFERENCED: &str = "already referenced by table";
+/// Manifests read at the same time by a duplicate check.
+const MANIFEST_READS: usize = 64;
 
-/// Table properties set at creation. iceberg-rust's `Transaction::commit` reads them and retries
-/// retryable errors (Glue `ConcurrentModificationException` = `CatalogCommitConflicts`) with
-/// exponential backoff. Library defaults are 4 retries / 30 min total, which is too few retries
-/// for bursts and longer than a Lambda can wait.
+/// Table properties set at creation. `commit_batch` reads them and retries commit conflicts (Glue
+/// `ConcurrentModificationException` = `CatalogCommitConflicts`) with exponential backoff. Library
+/// defaults are 4 retries / 30 min total, which is too few retries for bursts and longer than a
+/// Lambda can wait.
 const COMMIT_RETRY_PROPS: [(&str, &str); 4] = [
     ("commit.retry.num-retries", "10"),
     ("commit.retry.min-wait-ms", "100"),
@@ -48,6 +52,8 @@ pub enum SinkError {
     Iceberg(#[from] iceberg::Error),
     #[error("arrow: {0}")]
     Arrow(#[from] arrow_schema::ArrowError),
+    #[error("the table was dropped and recreated during this batch; a retry writes to the new one")]
+    TableReplaced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,17 +76,19 @@ pub enum Layout {
 pub struct BatchCommit {
     /// Paths that were already in the table (an earlier attempt committed them); not re-added.
     pub already_referenced: HashSet<String>,
-    /// `update_table` calls made, library retries included.
+    /// Commits sent to the catalog.
     pub attempts: u64,
-    /// Of those, rejected as `CatalogCommitConflicts`.
+    /// Of those, rejected because another writer committed first.
     pub conflicts: u64,
 }
 
 #[derive(Clone)]
 pub struct Sink {
-    catalog: Arc<CountingCatalog>,
+    catalog: Arc<dyn Catalog>,
     ident: TableIdent,
-    /// Test-only: runs after the commit loads the table, before it commits (conflict injection).
+    /// `FLOE_FULL_DUPLICATE_CHECK`: look for every file in the whole table, not only new commits.
+    full_check: bool,
+    /// Test-only: runs after the commit loads and checks the table, before it commits.
     pub before_commit: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -88,7 +96,7 @@ impl Sink {
     /// Loads the catalog and creates namespace and table when missing (unpartitioned).
     pub async fn from_config(cfg: &Config) -> Result<Self, SinkError> {
         let factory = || Arc::new(OpenDalResolvingStorageFactory::new());
-        let inner: Arc<dyn Catalog> = match cfg.catalog {
+        let catalog: Arc<dyn Catalog> = match cfg.catalog {
             CatalogKind::Rest => {
                 let mut props = storage_props(cfg);
                 props.insert(REST_CATALOG_PROP_URI.to_string(), cfg.rest_uri.clone());
@@ -115,11 +123,6 @@ impl Sink {
             }
         };
 
-        let catalog = Arc::new(CountingCatalog {
-            inner,
-            attempts: AtomicU64::new(0),
-            conflicts: AtomicU64::new(0),
-        });
         let ns = NamespaceIdent::new(cfg.namespace.clone());
         if !catalog.namespace_exists(&ns).await? {
             catalog.create_namespace(&ns, HashMap::new()).await?;
@@ -129,22 +132,9 @@ impl Sink {
         Ok(Self {
             catalog,
             ident,
+            full_check: cfg.full_duplicate_check,
             before_commit: None,
         })
-    }
-
-    /// The default spec's layout. Tables created by floe are `day(event_time)`; older ones may
-    /// be unpartitioned and keep working as they are (no migration).
-    pub async fn layout(&self) -> Result<Layout, SinkError> {
-        let table = self.load().await?;
-        let spec = table.metadata().default_partition_spec();
-        if spec.is_unpartitioned() {
-            return Ok(Layout::Unpartitioned);
-        }
-        match spec.fields() {
-            [f] if matches!(f.transform, Transform::Day) => Ok(Layout::Day),
-            _ => Err(SinkError::Config("unsupported partition spec".into())),
-        }
     }
 
     /// Loads the table. If it is gone (dropped behind a warm Sink), creates it again once and
@@ -165,41 +155,15 @@ impl Sink {
         Ok(self.catalog.drop_table(&self.ident).await?)
     }
 
-    /// Writes one Parquet file at `{table location}/{parquet_path}`. Overwrites an existing file.
-    pub async fn write_parquet(
-        &self,
-        batch: RecordBatch,
-        parquet_path: &str,
-    ) -> Result<Vec<DataFile>, SinkError> {
-        let table = self.load().await?;
-        write_file(&table, batch, parquet_path, None).await
-    }
-
-    /// Day-partitioned table: one Parquet per `(day, batch)`, each under its partition
-    /// directory. The files are returned together so the caller commits them in one snapshot.
-    pub async fn write_day_partitions(
-        &self,
-        parts: Vec<(i32, RecordBatch)>,
-        parquet_path: &str,
-    ) -> Result<Vec<DataFile>, SinkError> {
-        let table = self.load().await?;
-        let meta = table.metadata();
-        let spec = meta.default_partition_spec().as_ref().clone();
-        let schema = meta.current_schema().clone();
-        let mut files = Vec::new();
-        for (day, batch) in parts {
-            let data = Struct::from_iter([Some(Literal::int(day))]);
-            let key = PartitionKey::new(spec.clone(), schema.clone(), data);
-            let path = day_path(parquet_path, day);
-            files.extend(write_file(&table, batch, &path, Some(key)).await?);
-        }
-        Ok(files)
-    }
-
     /// One `fast_append` for one object's files. "Already referenced" means an earlier attempt
     /// committed.
-    pub async fn commit(&self, files: Vec<DataFile>) -> Result<CommitOutcome, SinkError> {
-        let out = self.commit_batch(files).await?;
+    pub async fn commit(
+        &self,
+        base: &Table,
+        files: Vec<DataFile>,
+        resumed: &HashSet<String>,
+    ) -> Result<CommitOutcome, SinkError> {
+        let out = self.commit_batch(base, files, resumed).await?;
         Ok(if out.already_referenced.is_empty() {
             CommitOutcome::Committed
         } else {
@@ -207,42 +171,172 @@ impl Sink {
         })
     }
 
-    /// One `fast_append` for every file of an SQS batch. Conflicts are retried inside
-    /// iceberg-rust (see `COMMIT_RETRY_PROPS`). Files already in the table are dropped and the
-    /// rest committed again, so replaying any subset of a batch adds no duplicate.
-    pub async fn commit_batch(&self, mut files: Vec<DataFile>) -> Result<BatchCommit, SinkError> {
-        let attempts0 = self.catalog.attempts.load(Ordering::Relaxed);
-        let conflicts0 = self.catalog.conflicts.load(Ordering::Relaxed);
+    /// One `fast_append` for every file of an SQS batch. Files already in the table are dropped, so
+    /// replaying any subset of a batch adds no duplicate.
+    ///
+    /// `base` is the table as loaded before the first ledger claim of the batch, and `resumed` the
+    /// paths whose claim was not new. Each attempt loads the table, checks that version for the
+    /// files and commits against that same version: if anyone commits in between, the catalog
+    /// rejects it, and the next attempt loads, checks and commits again (docs/design.md 8.8).
+    pub async fn commit_batch(
+        &self,
+        base: &Table,
+        mut files: Vec<DataFile>,
+        resumed: &HashSet<String>,
+    ) -> Result<BatchCommit, SinkError> {
+        let props = base.metadata().table_properties();
+        let retries = props.commit_num_retries()? as u64;
+        let max_wait = Duration::from_millis(props.commit_max_retry_wait_ms()?);
+        let deadline =
+            Instant::now() + Duration::from_millis(props.commit_total_retry_timeout_ms()?);
+        let mut wait = Duration::from_millis(props.commit_min_retry_wait_ms()?);
         let mut out = BatchCommit::default();
-        while !files.is_empty() {
-            let attempt: Result<(), SinkError> = async {
-                let table = self.load().await?;
-                if let Some(hook) = &self.before_commit {
-                    hook();
-                }
-                let tx = Transaction::new(&table);
-                let tx = tx.fast_append().add_data_files(files.clone()).apply(tx)?;
-                tx.commit(self.catalog.as_ref()).await?;
-                Ok(())
+        loop {
+            let table = self.load().await?;
+            // Another table: `base` says nothing about it, and the files may be gone with the old one.
+            if table.metadata().uuid() != base.metadata().uuid() {
+                return Err(SinkError::TableReplaced);
             }
-            .await;
-            match attempt {
-                Ok(()) => break,
-                Err(SinkError::Iceberg(e)) => match referenced_paths(&e) {
-                    // Each round removes at least one file, so the loop ends.
-                    Some(paths) if !paths.is_empty() => {
-                        files.retain(|f| !paths.contains(&f.file_path().to_string()));
-                        out.already_referenced.extend(paths);
+            let found = self.already_in(&table, base, &files, resumed).await?;
+            files.retain(|f| !found.contains(f.file_path()));
+            out.already_referenced.extend(found);
+            if files.is_empty() {
+                return Ok(out);
+            }
+            if let Some(hook) = &self.before_commit {
+                hook();
+            }
+            let tx = Transaction::new(&table);
+            let append = tx.fast_append().with_check_duplicate(false);
+            let tx = append.add_data_files(files.clone()).apply(tx)?;
+            out.attempts += 1;
+            let pinned = PinnedCatalog {
+                inner: self.catalog.clone(),
+                table,
+            };
+            match tx.commit(&pinned).await {
+                Ok(_) => return Ok(out),
+                Err(e) if e.kind() == ErrorKind::CatalogCommitConflicts => {
+                    out.conflicts += 1;
+                    if out.conflicts > retries || Instant::now() + wait > deadline {
+                        return Err(e.into());
                     }
-                    _ => return Err(SinkError::Iceberg(e)),
-                },
-                Err(e) => return Err(e),
+                    tokio::time::sleep(wait).await;
+                    wait = max_wait.min(wait * 2);
+                }
+                Err(e) => return Err(e.into()),
             }
         }
-        out.attempts = self.catalog.attempts.load(Ordering::Relaxed) - attempts0;
-        out.conflicts = self.catalog.conflicts.load(Ordering::Relaxed) - conflicts0;
-        Ok(out)
     }
+
+    /// Which of `files` an earlier or concurrent attempt has already committed to `table`.
+    ///
+    /// A new claim has no attempt before it, so its files can only be in commits made after `base`:
+    /// the walk reads the manifests added since then, and nothing when there are none. It follows
+    /// the parent snapshots and counts removed entries too, so a file that was committed and then
+    /// rewritten by `OPTIMIZE` in between is still found.
+    ///
+    /// A resumed file may be anywhere, so it takes every manifest of the current snapshot. So does
+    /// the forced check, and a v1 table, which has no sequence numbers.
+    async fn already_in(
+        &self,
+        table: &Table,
+        base: &Table,
+        files: &[DataFile],
+        resumed: &HashSet<String>,
+    ) -> Result<HashSet<String>, SinkError> {
+        let since = base.metadata().last_sequence_number();
+        let mut every = self.full_check
+            || base.metadata().format_version() == FormatVersion::V1
+            || files.iter().any(|f| resumed.contains(f.file_path()));
+        let paths: HashSet<&str> = files.iter().map(|f| f.file_path()).collect();
+
+        let mut manifests = HashMap::new();
+        let mut next = table.metadata().current_snapshot();
+        while let Some(snapshot) = next
+            && (every || snapshot.sequence_number() > since)
+        {
+            let list = table.manifest_list_reader(snapshot).load().await?;
+            for m in list.entries() {
+                if every || m.sequence_number > since {
+                    manifests.insert(m.manifest_path.clone(), m.clone());
+                }
+            }
+            every = false; // Older snapshots only matter for what was added since `base`.
+            next = snapshot
+                .parent_snapshot_id()
+                .and_then(|id| table.metadata().snapshot_by_id(id));
+        }
+
+        let mut found = HashSet::new();
+        let mut reads = JoinSet::new();
+        let mut manifests = manifests.into_values();
+        loop {
+            while reads.len() < MANIFEST_READS
+                && let Some(m) = manifests.next()
+            {
+                let reader = table.manifest_reader();
+                reads.spawn(async move { (m.sequence_number, reader.read(&m).await) });
+            }
+            let Some(read) = reads.join_next().await else {
+                return Ok(found);
+            };
+            let (sequence, manifest) = read.expect("manifest read task panicked");
+            for entry in manifest?.entries() {
+                let path = entry.file_path();
+                // A removed file still counts when an attempt of this object put it there. Not for
+                // a new claim under the forced check: the operator may have deleted the rows and
+                // the ledger entry to ingest the object again.
+                if paths.contains(path)
+                    && (entry.is_alive() || sequence > since || resumed.contains(path))
+                {
+                    found.insert(path.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// The default spec's layout. Tables created by floe are `day(event_time)`; older ones may be
+/// unpartitioned and keep working as they are (no migration).
+pub fn layout(table: &Table) -> Result<Layout, SinkError> {
+    let spec = table.metadata().default_partition_spec();
+    if spec.is_unpartitioned() {
+        return Ok(Layout::Unpartitioned);
+    }
+    match spec.fields() {
+        [f] if matches!(f.transform, Transform::Day) => Ok(Layout::Day),
+        _ => Err(SinkError::Config("unsupported partition spec".into())),
+    }
+}
+
+/// Writes one Parquet file at `{table location}/{parquet_path}`. Overwrites an existing file.
+pub async fn write_parquet(
+    table: &Table,
+    batch: RecordBatch,
+    parquet_path: &str,
+) -> Result<Vec<DataFile>, SinkError> {
+    write_file(table, batch, parquet_path, None).await
+}
+
+/// Day-partitioned table: one Parquet per `(day, batch)`, each under its partition directory.
+/// The files are returned together so the caller commits them in one snapshot.
+pub async fn write_day_partitions(
+    table: &Table,
+    parts: Vec<(i32, RecordBatch)>,
+    parquet_path: &str,
+) -> Result<Vec<DataFile>, SinkError> {
+    let meta = table.metadata();
+    let spec = meta.default_partition_spec().as_ref().clone();
+    let schema = meta.current_schema().clone();
+    let mut files = Vec::new();
+    for (day, batch) in parts {
+        let data = Struct::from_iter([Some(Literal::int(day))]);
+        let key = PartitionKey::new(spec.clone(), schema.clone(), data);
+        let path = day_path(parquet_path, day);
+        files.extend(write_file(table, batch, &path, Some(key)).await?);
+    }
+    Ok(files)
 }
 
 /// Creates the table when it is missing. Used by the first load and by a reload after a drop.
@@ -327,27 +421,18 @@ fn onto_table_schema(
     Ok(RecordBatch::try_new(target, columns)?)
 }
 
-/// Paths listed by iceberg-rust's "Cannot add files that are already referenced by table,
-/// files: a, b" error. None for any other error.
-fn referenced_paths(err: &iceberg::Error) -> Option<Vec<String>> {
-    if err.kind() != ErrorKind::DataInvalid || !err.message().contains(ALREADY_REFERENCED) {
-        return None;
-    }
-    let (_, list) = err.message().split_once("files: ")?;
-    Some(list.split(", ").map(str::to_string).collect())
-}
-
-/// Delegates to the real catalog and counts `update_table` attempts and conflicts, which the
-/// library retries internally and would otherwise be invisible.
+/// The real catalog with one table version pinned. `Transaction::commit` reloads the table before
+/// it builds the snapshot, and again on its own retries; this hands it the version that was checked
+/// for duplicates instead. The commit carries that version's snapshot id as a requirement, so the
+/// catalog rejects it when the table has moved. No error is retryable here: `commit_batch` retries.
 #[derive(Debug)]
-struct CountingCatalog {
+struct PinnedCatalog {
     inner: Arc<dyn Catalog>,
-    attempts: AtomicU64,
-    conflicts: AtomicU64,
+    table: Table,
 }
 
 #[async_trait]
-impl Catalog for CountingCatalog {
+impl Catalog for PinnedCatalog {
     async fn list_namespaces(
         &self,
         parent: Option<&NamespaceIdent>,
@@ -387,8 +472,8 @@ impl Catalog for CountingCatalog {
     ) -> iceberg::Result<Table> {
         self.inner.create_table(namespace, creation).await
     }
-    async fn load_table(&self, table: &TableIdent) -> iceberg::Result<Table> {
-        self.inner.load_table(table).await
+    async fn load_table(&self, _: &TableIdent) -> iceberg::Result<Table> {
+        Ok(self.table.clone())
     }
     async fn drop_table(&self, table: &TableIdent) -> iceberg::Result<()> {
         self.inner.drop_table(table).await
@@ -410,14 +495,8 @@ impl Catalog for CountingCatalog {
         self.inner.register_table(table, metadata_location).await
     }
     async fn update_table(&self, commit: TableCommit) -> iceberg::Result<Table> {
-        self.attempts.fetch_add(1, Ordering::Relaxed);
         let out = self.inner.update_table(commit).await;
-        if let Err(e) = &out
-            && e.kind() == ErrorKind::CatalogCommitConflicts
-        {
-            self.conflicts.fetch_add(1, Ordering::Relaxed);
-        }
-        out
+        out.map_err(|e| e.with_retryable(false))
     }
 }
 
@@ -468,23 +547,6 @@ fn join_location(base: &str, file_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn referenced_paths_are_read_from_the_iceberg_error() {
-        let e = iceberg::Error::new(
-            ErrorKind::DataInvalid,
-            "Cannot add files that are already referenced by table, files: s3://b/a.parquet, s3://b/c.parquet",
-        );
-        assert_eq!(
-            referenced_paths(&e),
-            Some(vec![
-                "s3://b/a.parquet".to_string(),
-                "s3://b/c.parquet".to_string()
-            ])
-        );
-        let other = iceberg::Error::new(ErrorKind::DataInvalid, "something else");
-        assert_eq!(referenced_paths(&other), None);
-    }
 
     #[test]
     fn file_path_never_has_a_double_slash() {

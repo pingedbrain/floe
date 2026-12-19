@@ -1,5 +1,6 @@
 //! One S3 object = one claim and its Parquet files. The handler commits a whole SQS batch in
 //! one `fast_append`, then completes each object; `process_object` does one object alone.
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,8 +11,11 @@ use floe_cloudtrail::{RowContext, gunzip, parse_cloudtrail, parse_cloudtrail_by_
 
 use crate::ledger::{Claim, Ledger, LedgerError};
 use iceberg::spec::DataFile;
+use iceberg::table::Table;
 
-use crate::sink::{CommitOutcome, Layout, Sink, SinkError};
+use crate::sink::{
+    CommitOutcome, Layout, Sink, SinkError, layout, write_day_partitions, write_parquet,
+};
 use crate::{Config, ledger_pk, parquet_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,8 @@ pub struct Deps {
     pub s3: aws_sdk_s3::Client,
     pub ledger: Arc<dyn Ledger>,
     pub sink: Sink,
+    /// `FLOE_CUSTOM_METRICS`: print counters as EMF lines.
+    pub custom_metrics: bool,
     /// Test-only fault injection, compiled only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub fail_before_commit: bool,
@@ -76,6 +82,7 @@ impl Deps {
             s3,
             ledger,
             sink,
+            custom_metrics: cfg.custom_metrics,
             #[cfg(feature = "test-hooks")]
             fail_before_commit: false,
             #[cfg(feature = "test-hooks")]
@@ -136,21 +143,29 @@ pub enum Prepared {
         pk: String,
         files: Vec<DataFile>,
         rows: usize,
+        /// An earlier attempt claimed this object, so it may have committed these files already.
+        resumed: bool,
     },
 }
 
 /// Claim, GET, parse and write one object (design §4). Any error leaves the ledger pending, so
 /// a redelivery resumes with the same `ingested_at` and Parquet path.
+///
+/// `table` must be loaded before this call: the duplicate check of a new claim relies on it being
+/// older than the claim (`Sink::commit_batch`).
 pub async fn prepare_object(
     deps: &Deps,
-    layout: Layout,
+    table: &Table,
     bucket: &str,
     key: &str,
     etag: &str,
 ) -> Result<Prepared, ProcessError> {
+    let layout = layout(table)?;
     let pk = ledger_pk(bucket, key, etag);
     let path = format!("data/{}", parquet_name(bucket, key, etag));
-    let (ingested_at_us, parquet_path) = match deps.ledger.claim(&pk, now_us(), &path).await? {
+    let claim = deps.ledger.claim(&pk, now_us(), &path).await?;
+    let resumed = matches!(claim, Claim::Resume { .. });
+    let (ingested_at_us, parquet_path) = match claim {
         Claim::AlreadyCompleted => {
             return Ok(Prepared::Done(Outcome::Duplicate(
                 DupReason::AlreadyCompleted,
@@ -204,14 +219,15 @@ pub async fn prepare_object(
     }
 
     let files = match layout {
-        Layout::Unpartitioned => {
-            deps.sink
-                .write_parquet(parts.remove(0).1, &parquet_path)
-                .await?
-        }
-        Layout::Day => deps.sink.write_day_partitions(parts, &parquet_path).await?,
+        Layout::Unpartitioned => write_parquet(table, parts.remove(0).1, &parquet_path).await?,
+        Layout::Day => write_day_partitions(table, parts, &parquet_path).await?,
     };
-    Ok(Prepared::Written { pk, files, rows })
+    Ok(Prepared::Written {
+        pk,
+        files,
+        rows,
+        resumed,
+    })
 }
 
 /// One object on its own: prepare, one `fast_append`, complete.
@@ -221,15 +237,25 @@ pub async fn process_object(
     key: &str,
     etag: &str,
 ) -> Result<Outcome, ProcessError> {
-    let layout = deps.sink.layout().await?;
-    let (pk, files, rows) = match prepare_object(deps, layout, bucket, key, etag).await? {
+    let base = deps.sink.load().await?;
+    let (pk, files, rows, resumed) = match prepare_object(deps, &base, bucket, key, etag).await? {
         Prepared::Done(out) => return Ok(out),
-        Prepared::Written { pk, files, rows } => (pk, files, rows),
+        Prepared::Written {
+            pk,
+            files,
+            rows,
+            resumed,
+        } => (pk, files, rows, resumed),
     };
+    let resumed: HashSet<String> = files
+        .iter()
+        .filter(|_| resumed)
+        .map(|f| f.file_path().to_string())
+        .collect();
     if deps.fault_before_commit() {
         return Err(ProcessError::Injected("before commit"));
     }
-    let committed = deps.sink.commit(files).await?;
+    let committed = deps.sink.commit(&base, files, &resumed).await?;
     if deps.fault_after_commit() {
         return Err(ProcessError::Injected("after commit"));
     }

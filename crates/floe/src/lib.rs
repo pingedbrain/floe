@@ -56,6 +56,10 @@ pub struct Config {
     pub ledger: LedgerKind,
     pub ledger_table: String,
     pub s3_endpoint: Option<String>,
+    /// Look for every new file in the whole table on each commit (`Sink::commit_batch`).
+    pub full_duplicate_check: bool,
+    /// Emit counters as CloudWatch custom metrics (EMF) and not only as JSON log lines.
+    pub custom_metrics: bool,
 }
 
 impl Config {
@@ -83,6 +87,11 @@ impl Config {
                 ));
             }
         };
+        let flag = |name: &str| match get(name).as_deref().unwrap_or("false") {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!("{name} must be true or false, got {other}")),
+        };
         Ok(Config {
             catalog,
             rest_uri: get("FLOE_REST_URI").unwrap_or_else(|| "http://localhost:8181".into()),
@@ -92,6 +101,8 @@ impl Config {
             ledger,
             ledger_table: get("FLOE_LEDGER_TABLE").unwrap_or_else(|| "floe-ledger".into()),
             s3_endpoint: get("FLOE_S3_ENDPOINT"),
+            full_duplicate_check: flag("FLOE_FULL_DUPLICATE_CHECK")?,
+            custom_metrics: flag("FLOE_CUSTOM_METRICS")?,
         })
     }
 }
@@ -193,6 +204,7 @@ mod config_tests {
         assert_eq!(c.ledger, LedgerKind::DynamoDb);
         assert_eq!(c.ledger_table, "floe-ledger");
         assert_eq!(c.s3_endpoint, None);
+        assert!(!c.full_duplicate_check && !c.custom_metrics);
     }
 
     #[test]
@@ -216,6 +228,8 @@ mod config_tests {
             ("FLOE_LEDGER", "memory"),
             ("FLOE_LEDGER_TABLE", "ledger2"),
             ("FLOE_S3_ENDPOINT", "http://rustfs:9000"),
+            ("FLOE_FULL_DUPLICATE_CHECK", "true"),
+            ("FLOE_CUSTOM_METRICS", "true"),
         ])
         .unwrap();
         assert_eq!(c.rest_uri, "http://rest:8181");
@@ -223,12 +237,14 @@ mod config_tests {
         assert_eq!(c.ledger, LedgerKind::Memory);
         assert_eq!(c.ledger_table, "ledger2");
         assert_eq!(c.s3_endpoint.as_deref(), Some("http://rustfs:9000"));
+        assert!(c.full_duplicate_check && c.custom_metrics);
     }
 
     #[test]
     fn invalid_values_are_errors() {
         assert!(cfg(&[("FLOE_CATALOG", "hive")]).is_err());
         assert!(cfg(&[("FLOE_LEDGER", "redis")]).is_err());
+        assert!(cfg(&[("FLOE_FULL_DUPLICATE_CHECK", "yes")]).is_err());
     }
 }
 

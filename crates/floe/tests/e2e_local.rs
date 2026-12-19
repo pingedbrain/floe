@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_array::RecordBatch;
 use floe_cloudtrail::{RowContext, parse_cloudtrail};
+use std::collections::HashSet;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -14,8 +15,9 @@ use floe::Config;
 use floe::ledger::Claim;
 use floe::ledger::{Ledger, MemoryLedger};
 use floe::ledger_pk;
-use floe::process::{Deps, DupReason, Outcome, process_object};
-use floe::sink::{CommitOutcome, Layout, Sink};
+use floe::process::{Deps, DupReason, Outcome, Prepared, prepare_object, process_object};
+use floe::sink::{CommitOutcome, Layout, Sink, SinkError, layout, write_day_partitions};
+use iceberg::spec::DataFile;
 
 fn local_config(namespace: &str) -> Config {
     Config::from_lookup(|k| match k {
@@ -67,17 +69,20 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
     let name = "data/write-commit-test.parquet";
 
     // The table is day-partitioned: the three fixture records are all on 2026-12-17 (day 20804).
-    let files = sink
-        .write_day_partitions(vec![(20804, sample_batch())], name)
+    let base = sink.load().await.unwrap();
+    let files = write_day_partitions(&base, vec![(20804, sample_batch())], name)
         .await
         .unwrap();
     assert_eq!(files.len(), 1, "one object must produce one data file");
     let first_bytes = read_file(&sink, files[0].file_path()).await;
     let committed = files.clone();
-    assert_eq!(sink.commit(files).await.unwrap(), CommitOutcome::Committed);
+    let new = HashSet::new();
+    assert_eq!(
+        sink.commit(&base, files, &new).await.unwrap(),
+        CommitOutcome::Committed
+    );
 
-    let again = sink
-        .write_day_partitions(vec![(20804, sample_batch())], name)
+    let again = write_day_partitions(&base, vec![(20804, sample_batch())], name)
         .await
         .unwrap();
     assert_eq!(
@@ -86,7 +91,7 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
         "rewriting the same batch must give identical bytes"
     );
     assert_eq!(
-        sink.commit(committed).await.unwrap(),
+        sink.commit(&base, committed, &new).await.unwrap(),
         CommitOutcome::AlreadyReferenced,
         "committing an already referenced file is not an error"
     );
@@ -460,9 +465,8 @@ async fn dataset_for_verify_py() {
 }
 
 /// 5.3: an external pyiceberg append lands between floe's table load and its commit.
-/// iceberg-rust 0.11 retries the commit internally (`commit.retry.*`, reloads and reapplies
-/// the fast_append), so floe's commit still succeeds: both writers' rows are kept, nothing
-/// is lost or duplicated. The `Err` + redelivery path is covered by the crash tests above.
+/// The catalog rejects floe's commit, floe loads and checks the new version and commits again: both
+/// writers' rows are kept, nothing is lost or duplicated. The `Err` + redelivery path is covered by the crash tests above.
 #[tokio::test]
 #[ignore]
 async fn external_append_between_load_and_commit_keeps_all_rows() {
@@ -483,25 +487,7 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
     let fired = std::sync::atomic::AtomicBool::new(false);
     deps.sink.before_commit = Some(Arc::new(move || {
         if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            let status = std::process::Command::new("uv")
-                .args([
-                    "run",
-                    "--no-project",
-                    "--with",
-                    "pyiceberg[pyarrow,s3fs]",
-                    "--with",
-                    "pyiceberg-core",
-                    "python",
-                    "-I",
-                ])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/external_append.py"
-                ))
-                .args([ext_ns.as_str(), "cloudtrail"])
-                .status()
-                .expect("uv must be on PATH");
-            assert!(status.success(), "external append failed");
+            pyiceberg("external_append.py", &ext_ns);
         }
     }));
 
@@ -515,6 +501,18 @@ async fn external_append_between_load_and_commit_keeps_all_rows() {
         "seed + external file + floe file"
     );
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=7 data_files=3");
+}
+
+/// Runs a tests/*.py script against the table: another writer, on another Iceberg implementation.
+fn pyiceberg(script: &str, namespace: &str) {
+    let status = std::process::Command::new("uv")
+        .args(["run", "--no-project", "--with", "pyiceberg[pyarrow,s3fs]"])
+        .args(["--with", "pyiceberg-core", "python", "-I"])
+        .arg(format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR")))
+        .args([namespace, "cloudtrail"])
+        .status()
+        .expect("uv must be on PATH");
+    assert!(status.success(), "{script} failed");
 }
 
 /// Deps whose S3 endpoint refuses connections (retries off): any GET fails with a network error.
@@ -945,13 +943,16 @@ fn two_days_object() -> Vec<u8> {
 }
 
 /// 10: one object straddling midnight is one snapshot with one file per UTC day. A replay through
-/// a fresh ledger reaches the commit again and gets AlreadyReferenced: no new snapshot.
+/// a fresh ledger (lost, or written by 0.1.0) needs the full check to see AlreadyReferenced.
 #[tokio::test]
 #[ignore]
 async fn object_straddling_midnight_is_one_commit_with_a_file_per_day() {
     let ns = unique_namespace();
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
-    assert_eq!(deps.sink.layout().await.unwrap(), Layout::Day);
+    assert_eq!(
+        layout(&deps.sink.load().await.unwrap()).unwrap(),
+        Layout::Day
+    );
     let key = cloudtrail_key();
     let etag = put_object(&deps, &key, two_days_object()).await;
     assert_eq!(
@@ -971,16 +972,27 @@ async fn object_straddling_midnight_is_one_commit_with_a_file_per_day() {
 }
 
 async fn deps_with_fresh_ledger(ns: &str) -> Deps {
-    deps(Arc::new(MemoryLedger::default()), ns).await
+    let cfg = Config {
+        namespace: ns.into(),
+        full_duplicate_check: true,
+        ..local_config("unused")
+    };
+    Deps::new(cfg, Arc::new(MemoryLedger::default()))
+        .await
+        .unwrap()
 }
 
 /// Creates the table the way floe did before partitioning (no spec), through the REST catalog.
-async fn create_unpartitioned_table(namespace: &str) {
+async fn create_unpartitioned_table(namespace: &str, props: &[(&str, &str)]) {
     use iceberg::{Catalog, CatalogBuilder, NamespaceIdent, TableCreation};
     use iceberg_catalog_rest::{REST_CATALOG_PROP_URI, RestCatalogBuilder};
     use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
     use std::collections::HashMap;
 
+    let table_props: HashMap<String, String> = props
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     let props = HashMap::from([
         (
             REST_CATALOG_PROP_URI.to_string(),
@@ -1006,6 +1018,7 @@ async fn create_unpartitioned_table(namespace: &str) {
         TableCreation::builder()
             .name("cloudtrail".into())
             .schema(schema)
+            .properties(table_props)
             .build(),
     )
     .await
@@ -1017,9 +1030,12 @@ async fn create_unpartitioned_table(namespace: &str) {
 #[ignore]
 async fn unpartitioned_table_keeps_working() {
     let ns = unique_namespace();
-    create_unpartitioned_table(&ns).await;
+    create_unpartitioned_table(&ns, &[]).await;
     let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
-    assert_eq!(deps.sink.layout().await.unwrap(), Layout::Unpartitioned);
+    assert_eq!(
+        layout(&deps.sink.load().await.unwrap()).unwrap(),
+        Layout::Unpartitioned
+    );
     let key = cloudtrail_key();
     let etag = put_object(
         &deps,
@@ -1115,7 +1131,7 @@ async fn replay_of_half_committed_batch_adds_no_duplicates() {
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=60 data_files=20");
 }
 
-/// New tables carry commit retry properties that iceberg-rust's `Transaction::commit` honours.
+/// New tables carry the commit retry properties that `Sink::commit_batch` reads.
 #[tokio::test]
 #[ignore]
 async fn new_table_has_commit_retry_properties() {
@@ -1131,4 +1147,274 @@ async fn new_table_has_commit_retry_properties() {
         props.get("commit.retry.min-wait-ms"),
         Some(&"100".to_string())
     );
+}
+
+// Duplicate check against commits made after the batch started (docs/design.md 8.8).
+
+const THREE: &[u8] = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
+
+/// One delivery up to its commit: the table loaded first, then claim, read and write.
+async fn prepared(
+    deps: &Deps,
+    key: &str,
+    etag: &str,
+) -> (iceberg::table::Table, Vec<DataFile>, HashSet<String>) {
+    let base = deps.sink.load().await.unwrap();
+    let out = prepare_object(deps, &base, BUCKET, key, etag).await;
+    let Ok(Prepared::Written { files, resumed, .. }) = out else {
+        panic!("expected written files");
+    };
+    let paths = files.iter().map(|f| f.file_path().to_string());
+    let resumed_paths = paths.filter(|_| resumed).collect();
+    (base, files, resumed_paths)
+}
+
+/// Runs async code to the end from a (sync) `before_commit` hook, on a thread of its own.
+fn block_in_hook<F: Future<Output = ()>>(f: impl FnOnce() -> F + Send) {
+    std::thread::scope(|s| {
+        let run = move || {
+            let mut rt = tokio::runtime::Builder::new_current_thread();
+            rt.enable_all().build().unwrap().block_on(f())
+        };
+        s.spawn(run).join().unwrap();
+    });
+}
+
+/// Deletes every manifest of the current snapshot from S3, so reading any of them is an error.
+async fn delete_current_manifests(deps: &Deps) {
+    let table = deps.sink.load().await.unwrap();
+    let snapshot = table.metadata().current_snapshot().unwrap();
+    let list = table.manifest_list_reader(snapshot).load().await.unwrap();
+    for m in list.entries() {
+        table.file_io().delete(&m.manifest_path).await.unwrap();
+    }
+}
+
+/// The cost fix: new objects commit without reading the manifests of earlier commits, also when the
+/// batch carries the same object twice. A resumed object does read them, and fails here.
+#[tokio::test]
+#[ignore]
+async fn new_objects_do_not_read_old_manifests() {
+    let ns = unique_namespace();
+    let mut deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let seed = uploaded_messages(&deps, 1).await;
+    assert!(failed_ids(&handle(&deps, event_of(&seed)).await).is_empty());
+    delete_current_manifests(&deps).await;
+
+    let mut twice = uploaded_messages(&deps, 1).await;
+    twice.push(("again".into(), twice[0].1.clone()));
+    assert!(failed_ids(&handle(&deps, event_of(&twice)).await).is_empty());
+    assert_eq!(table_state(&deps).await, (2, Some("2".into())));
+
+    let crashed = uploaded_messages(&deps, 1).await;
+    deps.fail_before_commit = true;
+    handle(&deps, event_of(&crashed)).await;
+    deps.fail_before_commit = false;
+    let resumed = handle(&deps, event_of(&crashed)).await;
+    assert_eq!(failed_ids(&resumed), vec!["m0"], "a resume checks them all");
+}
+
+/// Two deliveries of one object at once: A claims first (new), B second (resume). Whoever commits
+/// second finds the file.
+#[tokio::test]
+#[ignore]
+async fn concurrent_deliveries_commit_once_in_either_order() {
+    for a_first in [true, false] {
+        let ns = unique_namespace();
+        let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+        let key = cloudtrail_key();
+        let etag = put_object(&deps, &key, gzip(THREE)).await;
+        let a = prepared(&deps, &key, &etag).await;
+        let b = prepared(&deps, &key, &etag).await;
+        assert!(a.2.is_empty() && !b.2.is_empty(), "A is new, B resumes");
+
+        let (first, second) = if a_first { (a, b) } else { (b, a) };
+        let out = deps.sink.commit(&first.0, first.1, &first.2).await;
+        assert_eq!(out.unwrap(), CommitOutcome::Committed);
+        let out = deps.sink.commit(&second.0, second.1, &second.2).await;
+        assert_eq!(out.unwrap(), CommitOutcome::AlreadyReferenced);
+        assert_eq!(table_state(&deps).await, (1, Some("1".into())));
+    }
+}
+
+/// The narrowest race: B commits the same object after A checked the table and before A commits.
+/// The catalog must reject A, whose second check then finds the file.
+#[tokio::test]
+#[ignore]
+async fn duplicate_committed_between_check_and_commit_is_caught() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let mut deps = deps(ledger.clone(), &ns).await;
+    // With and without a snapshot to start from: the commit requirement differs.
+    for round in 1..=2 {
+        let key = cloudtrail_key();
+        let etag = put_object(&deps, &key, gzip(THREE)).await;
+        let (base, files, resumed) = prepared(&deps, &key, &etag).await;
+        let (ledger, hook_ns) = (ledger.clone(), ns.clone());
+        deps.sink.before_commit = Some(Arc::new(move || {
+            let (ledger, ns, key, etag) = (ledger.clone(), &hook_ns, &key, &etag);
+            block_in_hook(|| async move {
+                let b = crate::deps(ledger, ns).await;
+                let out = process_object(&b, BUCKET, key, etag).await.unwrap();
+                assert_eq!(out, Outcome::Ingested { rows: 3 });
+            })
+        }));
+        let out = deps.sink.commit_batch(&base, files, &resumed).await;
+        let out = out.unwrap();
+        assert_eq!((out.attempts, out.conflicts), (1, 1));
+        assert_eq!(out.already_referenced.len(), 1);
+        assert_eq!(
+            table_state(&deps).await,
+            (round, Some(round.to_string())),
+            "only B's commit"
+        );
+    }
+}
+
+/// A is new and slow. B commits the same object and `OPTIMIZE` then rewrites B's file, so its path is
+/// no longer live when A checks. The commits in between still show it.
+#[tokio::test]
+#[ignore]
+async fn optimize_between_base_and_commit_does_not_hide_a_duplicate() {
+    let ns = unique_namespace();
+    let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let key = cloudtrail_key();
+    let etag = put_object(&deps, &key, gzip(THREE)).await;
+    let other = cloudtrail_key();
+    let other_etag = put_object(&deps, &other, gzip(THREE)).await;
+    let a = prepared(&deps, &key, &etag).await;
+    let unrelated = prepared(&deps, &other, &other_etag).await;
+
+    let b = process_object(&deps, BUCKET, &key, &etag).await.unwrap();
+    assert_eq!(b, Outcome::Ingested { rows: 3 });
+    pyiceberg("external_rewrite.py", &ns);
+    // The second rewrite drops the removed entry from the current snapshot: only an older one has it.
+    pyiceberg("external_rewrite.py", &ns);
+
+    let out = deps.sink.commit(&a.0, a.1, &a.2).await.unwrap();
+    assert_eq!(out, CommitOutcome::AlreadyReferenced);
+    assert_eq!(total_records(&deps).await, Some("3".into()));
+    let (base, files, resumed) = unrelated;
+    let out = deps.sink.commit(&base, files, &resumed).await.unwrap();
+    assert_eq!(out, CommitOutcome::Committed, "OPTIMIZE hides nothing else");
+    println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=6 data_files=2");
+}
+
+/// Crash after the commit, `OPTIMIZE`, more commits, then the retry: the removed entry of the old
+/// path is still in the table, so the retry does not add the rows again.
+#[tokio::test]
+#[ignore]
+async fn retry_after_crash_and_optimize_adds_no_duplicate() {
+    let ns = unique_namespace();
+    let mut deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let crashed = uploaded_messages(&deps, 1).await;
+    deps.fail_after_commit = true;
+    handle(&deps, event_of(&crashed)).await;
+    deps.fail_after_commit = false;
+    pyiceberg("external_rewrite.py", &ns);
+    let later = uploaded_messages(&deps, 1).await;
+    assert!(failed_ids(&handle(&deps, event_of(&later)).await).is_empty());
+
+    let (out, counts) = handle_counted(&deps, event_of(&crashed)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(counts[0].reason, "already_referenced");
+    assert_eq!(total_records(&deps).await, Some("6".into()));
+}
+
+/// The table is replaced between the batch's first load and its commit, before or after the commit
+/// loads it. The files belong to the old table: the attempt fails and the retry ingests.
+#[tokio::test]
+#[ignore]
+async fn table_recreated_during_the_batch_fails_and_the_retry_ingests() {
+    for after_load in [false, true] {
+        let ns = unique_namespace();
+        let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+        let mut deps = deps(ledger.clone(), &ns).await;
+        let seed = uploaded_messages(&deps, 1).await;
+        assert!(failed_ids(&handle(&deps, event_of(&seed)).await).is_empty());
+        let key = cloudtrail_key();
+        let etag = put_object(&deps, &key, gzip(THREE)).await;
+        let (base, files, resumed) = prepared(&deps, &key, &etag).await;
+        if after_load {
+            let hook_ns = ns.clone();
+            deps.sink.before_commit = Some(Arc::new(move || {
+                block_in_hook(|| async {
+                    let other = crate::deps(Arc::new(MemoryLedger::default()), &hook_ns).await;
+                    other.sink.drop_table().await.unwrap();
+                    other.sink.load().await.unwrap();
+                })
+            }));
+        } else {
+            deps.sink.drop_table().await.unwrap();
+        }
+        let out = deps.sink.commit_batch(&base, files, &resumed).await;
+        assert!(matches!(out, Err(SinkError::TableReplaced)), "{out:?}");
+        assert_eq!(table_state(&deps).await, (0, None));
+
+        deps.sink.before_commit = None;
+        let out = process_object(&deps, BUCKET, &key, &etag).await.unwrap();
+        assert_eq!(out, Outcome::Ingested { rows: 3 });
+        assert_eq!(table_state(&deps).await, (1, Some("1".into())));
+    }
+}
+
+/// Someone else commits before every attempt: floe stops after the table's configured retries and
+/// the message comes back.
+#[tokio::test]
+#[ignore]
+async fn commit_gives_up_after_the_configured_retries() {
+    let ns = unique_namespace();
+    create_unpartitioned_table(&ns, &[("commit.retry.num-retries", "2")]).await;
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let mut deps = deps(ledger.clone(), &ns).await;
+    let key = cloudtrail_key();
+    let etag = put_object(&deps, &key, gzip(THREE)).await;
+    let attempts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (seen, hook_ns) = (attempts.clone(), ns.clone());
+    deps.sink.before_commit = Some(Arc::new(move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        block_in_hook(|| async {
+            let other = crate::deps(Arc::new(MemoryLedger::default()), &hook_ns).await;
+            let messages = uploaded_messages(&other, 1).await;
+            handle(&other, event_of(&messages)).await;
+        })
+    }));
+    let out = handle(&deps, sqs_event(&[("m1", s3_body(BUCKET, &key, &etag))])).await;
+    assert_eq!(failed_ids(&out), vec!["m1"]);
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert!(still_pending(&*ledger, &key, &etag).await);
+    assert_eq!(table_state(&deps).await.1, Some("3".into()));
+}
+
+/// Four Lambdas get overlapping batches at the same time, every object twice: each lands once.
+#[tokio::test]
+#[ignore]
+async fn overlapping_concurrent_batches_ingest_each_object_once() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let deps = deps(ledger.clone(), &ns).await;
+    let messages = uploaded_messages(&deps, 12).await;
+    std::thread::scope(|s| {
+        for worker in 0..4 {
+            let (ledger, ns, messages) = (ledger.clone(), &ns, &messages);
+            s.spawn(move || {
+                block_in_hook(|| async move {
+                    let deps = crate::deps(ledger, ns).await;
+                    // 3 batches of 2 per worker, offset so that two workers share each object.
+                    for batch in 0..3 {
+                        let at = (worker * 3 + batch * 2) % 12;
+                        let batch = [messages[at].clone(), messages[(at + 1) % 12].clone()];
+                        let out = handle(&deps, event_of(&batch)).await;
+                        assert!(failed_ids(&out).is_empty());
+                    }
+                })
+            });
+        }
+    });
+    // Whatever the overlap left out, then a full replay.
+    for _ in 0..2 {
+        assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
+    }
+    assert_eq!(total_records(&deps).await, Some("36".into()));
+    println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=36 data_files=12");
 }
