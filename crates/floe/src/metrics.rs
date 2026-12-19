@@ -10,6 +10,7 @@ pub fn emf_line(name: &str, reason: &str) -> String {
 pub fn emf_value(name: &str, reason: &str, value: f64, unit: &str) -> String {
     let mut line = serde_json::json!({
         "_aws": {
+            "Timestamp": chrono::Utc::now().timestamp_millis(),
             "CloudWatchMetrics": [{
                 "Namespace": "Floe",
                 "Dimensions": [["reason"]],
@@ -44,6 +45,8 @@ mod tests {
             "Milliseconds"
         );
         assert_eq!(v["BatchCommitMs"], 42.0);
+        // CloudWatch drops EMF lines without a timestamp.
+        assert!(v["_aws"]["Timestamp"].as_i64().unwrap() > 1_700_000_000_000);
         assert_eq!(v["reason"], "batch");
     }
 
