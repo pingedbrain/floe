@@ -421,7 +421,7 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 - **Mismo binario:** `floe backfill` es el CLI y cualquier otra invocación es la Lambda. Así el código de backfill usa el mismo handler, la misma clave de ledger y el mismo parseo que el camino en vivo.
 - **Backfill por notificaciones sintéticas:** una notificación de S3 por objeto a una cola propia (`backfill`) con su propio mapeo de eventos capado en 2 Lambdas, para que un backfill no quite escritores a la ingesta en vivo. Reintentos del envío acotados; el ledger hace seguro volver a correr.
 - **Rango por carpeta de entrega:** `--from`/`--to` son días UTC de la carpeta `.../CloudTrail/<region>/YYYY/MM/DD/`, no el `eventTime` del archivo. Un objeto de un día puede tener eventos de otro.
-- **Listado acotado:** se listan las carpetas de cuenta y región con delimitador y solo los días del rango, paginado. Primero se cuenta (sin enviar) y después se confirma; la segunda pasada vuelve a listar un día por vez.
+- **Listado acotado:** cada carpeta de región se lista una vez, paginada: `start_after` en el día `--from` y corte en la primera clave posterior a `--to` (las claves ordenan por día). Los dos extremos son inclusivos. Primero se cuenta (sin enviar) y después se confirma; el envío informa lo que la cola aceptó y lo que no, contado en el momento del envío.
 - **Estimaciones no exactas:** duración y costo salen de una sola corrida con objetos sintéticos chicos (docs/benchmark.md). Se muestran como estimación.
 - **Archivados:** GLACIER y DEEP_ARCHIVE no se pueden leer sin restaurar; se cuentan, se informan y no se envían.
 

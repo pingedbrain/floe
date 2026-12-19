@@ -4,7 +4,7 @@ Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
 
 Source bucket (created, or yours: see below) → object events (S3 notification, SNS or EventBridge) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 
-Status: validated (`terraform fmt`, `terraform validate`) and applied only in ephemeral AWS runs, where the DLQ alarm and the redrive procedure were exercised. The ledger TTL change (TTL explicitly disabled, `ledger_ttl_days` removed) is validated, not applied in AWS.
+Status: validated (`terraform fmt`, `terraform validate`) and applied only in ephemeral AWS runs. The 2026-12-19 run applied `eventbridge` and `sns` modes to an existing bucket with KMS, switched between them, and exercised the redrive procedure; the numbers are in the CHANGELOG. The DLQ alarm was exercised in an earlier run. The `moved` block (upgrade from the `logs` notification name) is not exercised in AWS: the run created the stack fresh.
 
 Resource names use the `name_prefix` variable (default `floe-`). The Glue database name is the `glue_database` variable (default `floe`). Every resource carries `purpose=<purpose_tag>` (default `floe`). Changing these defaults recreates resources: set the old values explicitly if you rely on them.
 
@@ -33,6 +33,8 @@ Set `source_bucket` to read CloudTrail logs from a bucket you already have. floe
 | `sns` | Nothing. Subscribes the queue to `source_sns_topic_arn` with raw message delivery. | The bucket's notifications already go to that topic. The topic policy must let the queue's account subscribe. |
 | `eventbridge` | Nothing to the notifications. Adds an EventBridge rule on the bucket and `source_prefix`. | Same account. EventBridge must be enabled on the bucket (below). |
 | `s3` | **Replaces every notification on the bucket** with the one floe needs. | Same account. Only if floe should own the bucket's notifications. |
+
+**`sns` needs the bucket's own rule, and S3 rejects overlaps.** S3 does not allow two rules for the same event type with overlapping prefixes and suffixes. If the bucket already has a queue or topic rule on `s3:ObjectCreated:*` with the same prefix as `source_prefix` (`AWSLogs/`), adding the topic rule fails with `InvalidArgument: Configuration is ambiguously defined`. Terraform does not change the bucket in this mode, so you make the change: give the existing rule a prefix that does not overlap (the 2026-12-19 run moved the existing queue rule to `unrelated/`, so that queue stopped receiving `AWSLogs/` events), then add the topic rule with prefix `AWSLogs/`. Check the bucket with `get-bucket-notification-configuration` before and after.
 
 Enabling EventBridge on the bucket without dropping its notifications: in the console, open the bucket's Properties, Amazon EventBridge, Edit, and turn on "Send notifications to Amazon EventBridge". With the CLI, `put-bucket-notification-configuration` replaces the whole configuration, so read it first and keep every existing entry:
 

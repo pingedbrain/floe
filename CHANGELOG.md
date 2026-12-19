@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `floe backfill` lists each region folder once, paginated: from `--from` (start_after) to the first key past `--to`, both ends inclusive. It replaces one LIST per day per region per account, done twice. Sending reports what the queue accepted and what was not sent, counted at send time.
+- `floe backfill` with a `--prefix` that is an account folder, or that holds no CloudTrail folders, is an error that says what `--prefix` should be. It used to report nothing to send.
+- Terraform: a `moved` block from `aws_s3_bucket_notification.logs` to `.source[0]`, so an upgrade does not destroy the notification it creates. Not exercised in AWS (the run created the stack fresh).
+- Release workflow: the Linux CLIs are built with cargo-lambda and zig pinned to glibc 2.34 (Amazon Linux 2023 and CloudShell). Local check: highest GLIBC symbol 2.34 for x86_64 and arm64 (`objdump -T`). A plain `cargo build` on the ubuntu-24.04 runner needs glibc 2.39. The build jobs pin Rust 1.95, and the checksums job sets `GH_REPO`. The workflow itself was not run.
 - Terraform defaults: `name_prefix` `floe-` (was `floe-e2e-`), `purpose_tag` `floe` (was `floe-e2e`), `glue_database` `floe` (was `floe_e2e`). Changing a default recreates the resources it names: if you rely on the old values, set them explicitly.
 - Terraform `force_destroy` (default false) replaces the hardcoded `true` on the logs and warehouse buckets, so `destroy` no longer deletes a bucket's data unless you ask for it. An existing source bucket is never managed or destroyed.
 - Ledger key is `sha256(bucket|key|etag)` instead of `sha256(bucket|key|sequencer)`, so a live notification and a backfill of the same object share one entry. The ETag is normalised (surrounding quotes stripped) in one place. Upgrade effect: entries written by 0.1.0 use the old key. Replaying or backfilling an object ingested by 0.1.0 is then protected only by the deterministic Parquet path (same bucket, key and ETag give the same file, which the commit recognises as already referenced), and not after `OPTIMIZE` has rewritten that file. Expect duplicates from such a replay after `OPTIMIZE`.
@@ -26,14 +30,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- Replay after `OPTIMIZE` with an expired ledger entry duplicated rows (found in AWS). Fixed by the ledger change above. Tested locally against the docker stack, not re-run in AWS.
-- Overwriting a failed object and then redriving its old message ingested the content twice (found in AWS). Fixed by the conditional GET above. Tested locally against the docker stack, not re-run in AWS.
+- Replay after `OPTIMIZE` with an expired ledger entry duplicated rows (found in AWS). Fixed by the ledger change above. Re-run in AWS on 2026-12-19: a replay after `OPTIMIZE` added 0 rows.
+- Overwriting a failed object and then redriving its old message ingested the content twice (found in AWS). Fixed by the conditional GET above. Re-run in AWS on 2026-12-19: one `superseded` duplicate, and the new content is present once.
 
 ### Known limits (new)
 
 - A superseded entry stays pending in the ledger, one item per overwritten version. Storage cost only.
 - Backfill cannot see the archive access tiers of Intelligent-Tiering in the listing. Their GET should fail, so the message goes to the DLQ. Expected, not tested.
 - Crash between commit and ledger `complete`, then `OPTIMIZE` before the retry: the retry duplicates the object. Not fixed. See the README Limits.
+
+### Verified in AWS (2026-12-19, ephemeral stack, synthetic data, destroyed)
+
+Existing source bucket with a customer KMS key and an existing queue notification. 300 pre-existing CloudTrail objects (2 accounts, one in the organization layout, 2 regions, 3 days, 119,408 records), 3 digest keys and 1 GLACIER object.
+
+- `eventbridge`: EventBridge enabled with the queue rule unchanged (`QueueConfigurations` equal before and after). 6 new objects, 2,360 records ingested. The queue received the 7 uploads.
+- `sns`: S3 rejected the topic rule that overlapped the queue rule (`InvalidArgument: Configuration is ambiguously defined`). After giving the queue rule a disjoint prefix, 3 new objects (1,118 records) were ingested through SNS. Switching back to `eventbridge` (A to B to A): 3 more objects, 1,163 records ingested.
+- KMS: without the key grant, 3 objects failed (`s3 get: service error`) and reached the DLQ after 5 receives. With the grant, the redrive ingested them once (1,231 records).
+- `floe backfill`: dry-run over 2026-12-15..17 listed 302 objects, 301 to send, 1 archived (GLACIER), 9 LIST calls. Range 2026-12-16..17 listed 202, 201 to send. The real send of 301 notifications took 13 s (CLI wall time). Row count went from 6,234 to 125,642, the expected total. A second identical run added 0 rows. An object ingested live and then backfilled added 0 rows.
+- `OPTIMIZE ... REWRITE DATA USING BIN_PACK`: row count unchanged, 4 data files afterwards (the count before was not recorded). Replay of an ingested object after `OPTIMIZE`: 0 new rows.
+- Overwrite then redrive: an invalid object failed and reached the DLQ. It was overwritten with 362 records, and the redrive of the old message gave one `superseded` duplicate. The content is present once.
+- DLQ empty at the end. Lambda `Errors` metric 0 over 89 invocations: batch item failures are not counted as errors, so these failures show only in the logs and the DLQ. DynamoDB TTL DISABLED.
+- Cost: an estimate, not billing data: well under USD 1 (KMS key-days and requests, a few hundred Lambda invocations, Athena scans of a few MB).
 
 ## [0.1.0] - 2026-12-18
 
