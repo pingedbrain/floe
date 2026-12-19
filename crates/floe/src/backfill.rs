@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use aws_sdk_s3::Client as S3;
+use aws_sdk_sqs::error::DisplayErrorContext;
 use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use chrono::NaiveDate;
 use clap::Args;
@@ -25,8 +26,9 @@ const MAX_RETRIES: u32 = 3;
 const OBJECTS_PER_MIN: f64 = 253.0;
 /// 0.097 GB-s per object at 512 MB, times the arm64 price per GB-s.
 const LAMBDA_USD_PER_OBJECT: f64 = 0.097 * 0.000_013_333_4;
-/// Request costs per object (assumed in bench/cost_model.py, an upper bound with batched commits).
-const REQUEST_USD_PER_OBJECT: f64 = 28.9e-6;
+/// Requests per object in batches of 100 (bench/cost_model.py: $7.05 per million objects, plus
+/// $28.80 per million commits).
+const REQUEST_USD_PER_OBJECT: f64 = 7.34e-6;
 /// S3 LIST price per 1,000 requests (us-east-2 list price).
 const S3_LIST_USD_PER_1000: f64 = 0.005;
 
@@ -44,6 +46,10 @@ pub enum BackfillError {
         "{not_sent} notifications were not sent after retries. Re-running is safe: the ledger skips objects already committed."
     )]
     Incomplete { not_sent: u64 },
+    #[error(
+        "the queue accepted nothing from the first batch, so the backfill stopped (error above). Nothing was sent. Does --queue-url exist? Terraform creates the backfill queue, with its consumer, only with backfill_enabled = true."
+    )]
+    QueueUnavailable,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -61,7 +67,8 @@ pub struct BackfillArgs {
     /// Last day to send, inclusive (YYYY-MM-DD, UTC). Same meaning as --from.
     #[arg(long, value_parser = parse_day)]
     pub to: NaiveDate,
-    /// Backfill queue URL (terraform output backfill_queue_url). Not needed with --dry-run.
+    /// Backfill queue URL (terraform output backfill_queue_url, which exists only with
+    /// backfill_enabled = true). Not needed with --dry-run.
     #[arg(long)]
     pub queue_url: Option<String>,
     /// Send without asking.
@@ -244,7 +251,10 @@ impl Queue for SqsQueue {
                 .map_err(|e| e.to_string())?;
             req = req.entries(entry);
         }
-        let out = req.send().await.map_err(|e| e.to_string())?;
+        let out = req
+            .send()
+            .await
+            .map_err(|e| DisplayErrorContext(e).to_string())?;
         Ok(out
             .successful()
             .iter()
@@ -525,14 +535,25 @@ pub async fn send_all(
                 ));
                 if batch.len() == BATCH {
                     totals.add(sender.send_batch(std::mem::take(&mut batch)).await);
+                    stop_if_nothing_accepted(&totals)?;
                 }
             }
         }
     }
     if !batch.is_empty() {
         totals.add(sender.send_batch(batch).await);
+        stop_if_nothing_accepted(&totals)?;
     }
     Ok(totals)
+}
+
+/// A queue that rejects the whole first batch, retries included, is missing or not ours: stop
+/// instead of retrying every batch of the range against it.
+fn stop_if_nothing_accepted(totals: &SendTotals) -> Result<(), BackfillError> {
+    if totals.sent == 0 && totals.not_sent > 0 {
+        return Err(BackfillError::QueueUnavailable);
+    }
+    Ok(())
 }
 
 /// Whether to go ahead after the report. Non-interactive without --yes is an error, not a no.
@@ -591,9 +612,12 @@ pub async fn run(args: BackfillArgs, endpoint: Option<&str>) -> Result<(), Backf
     if args.from > args.to {
         return Err(BackfillError::Usage("--from is after --to".into()));
     }
-    if !args.dry_run && args.queue_url.is_none() {
+    // An unset Terraform output reaches us as an empty string.
+    if !args.dry_run && args.queue_url.as_deref().unwrap_or_default().is_empty() {
         return Err(BackfillError::Usage(
-            "--queue-url is required unless --dry-run".into(),
+            "--queue-url is required unless --dry-run. No backfill_queue_url output? Set \
+             backfill_enabled = true in Terraform and apply: it creates the queue and its consumer."
+                .into(),
         ));
     }
     let s3 = crate::process::s3_client(endpoint).await;
@@ -941,6 +965,39 @@ mod tests {
             }
         );
         assert_eq!(q.sent.lock().unwrap().len(), 3 + 3);
+    }
+
+    #[test]
+    fn a_rejected_first_batch_stops_the_backfill_but_later_failures_do_not() {
+        let none = SendTotals {
+            sent: 0,
+            not_sent: 10,
+        };
+        assert!(matches!(
+            stop_if_nothing_accepted(&none),
+            Err(BackfillError::QueueUnavailable)
+        ));
+        let some = SendTotals {
+            sent: 10,
+            not_sent: 10,
+        };
+        assert!(stop_if_nothing_accepted(&some).is_ok());
+    }
+
+    /// What `--queue-url "$(terraform output ...)"` gives when backfill_enabled is off.
+    #[tokio::test]
+    async fn an_empty_queue_url_is_refused_before_any_listing() {
+        let args = BackfillArgs {
+            bucket: "b".into(),
+            prefix: "AWSLogs/".into(),
+            from: day("2026-12-17"),
+            to: day("2026-12-17"),
+            queue_url: Some(String::new()),
+            yes: true,
+            dry_run: false,
+        };
+        let err = run(args, None).await.unwrap_err().to_string();
+        assert!(err.contains("backfill_enabled = true"), "{err}");
     }
 
     #[tokio::test]

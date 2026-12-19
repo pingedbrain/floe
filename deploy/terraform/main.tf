@@ -175,8 +175,10 @@ resource "aws_sqs_queue" "ingest" {
 }
 
 # Backfill queue: floe backfill sends synthetic notifications here. Its own event source mapping
-# caps it at 2 Lambdas, so a backfill cannot starve live ingestion. Shares the DLQ.
+# caps it at 2 Lambdas, so a backfill cannot starve live ingestion. Shares the DLQ. The queue and its
+# mapping exist together or not at all: a queue without a consumer would accept a backfill and stall.
 resource "aws_sqs_queue" "backfill" {
+  count                      = var.backfill_enabled ? 1 : 0
   name                       = "${var.name_prefix}backfill"
   visibility_timeout_seconds = local.queue_visibility_s
   message_retention_seconds  = 345600
@@ -354,7 +356,7 @@ data "aws_iam_policy_document" "lambda" {
   statement {
     sid       = "ReadQueue"
     actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
-    resources = [aws_sqs_queue.ingest.arn, aws_sqs_queue.backfill.arn]
+    resources = concat([aws_sqs_queue.ingest.arn], aws_sqs_queue.backfill[*].arn)
   }
 
   # Source objects. For an existing bucket in another account this must be paired with a bucket
@@ -461,7 +463,8 @@ resource "aws_lambda_event_source_mapping" "ingest" {
 
 # Backfill: the same Lambda, capped at the AWS minimum of 2 so a backfill cannot take all writers.
 resource "aws_lambda_event_source_mapping" "backfill" {
-  event_source_arn                   = aws_sqs_queue.backfill.arn
+  count                              = var.backfill_enabled ? 1 : 0
+  event_source_arn                   = aws_sqs_queue.backfill[0].arn
   function_name                      = aws_lambda_function.ingest.arn
   batch_size                         = var.batch_size
   maximum_batching_window_in_seconds = var.batch_window_s

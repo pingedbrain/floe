@@ -12,8 +12,8 @@ output "queue_url" {
 }
 
 output "backfill_queue_url" {
-  description = "Send `floe backfill` here (its --queue-url)."
-  value       = aws_sqs_queue.backfill.id
+  description = "Send `floe backfill` here (its --queue-url). Null unless backfill_enabled = true."
+  value       = one(aws_sqs_queue.backfill[*].id)
 }
 
 output "dlq_url" {

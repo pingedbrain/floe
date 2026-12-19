@@ -160,3 +160,9 @@ variable "force_destroy" {
   type        = bool
   default     = false
 }
+
+variable "backfill_enabled" {
+  description = "Create the backfill queue and its event source mapping, for `floe backfill`. Off by default: an idle mapping polls SQS all the time (about 380 empty receives per hour measured, about $0.11 per month at list price beyond the free tier). Turn it off only when the queue is empty: that deletes the queue and any notification still in it."
+  type        = bool
+  default     = false
+}
