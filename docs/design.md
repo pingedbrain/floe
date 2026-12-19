@@ -27,7 +27,7 @@ Alternativas: `trailberg`, `calving` (cuando un glaciar suelta un iceberg), `fer
 | Opción | Costo por GB (lista, us-east-1) | Notas |
 |---|---|---|
 | Security Lake | $0.75 (ingesta CloudTrail) + $0.035 (normalización) = **$0.785** | Incluye OCSF, multi-cuenta y suscriptores. S3, Glue, Lambda y demás se cobran aparte |
-| Firehose → Iceberg | **$0.045** nominal | Cada registro se cobra redondeado a 5 KB. Con eventos de CloudTrail de ~1–2 KB, el costo real es ~3x. Además necesita una Lambda que lea S3 y alimente Firehose |
+| Firehose → Iceberg | **$0.045 a $0.075** | Corregido el 19/12/2026: para Iceberg no hay redondeo a 5 KB (página de precios de Firehose). La lista de precios de us-east-2 muestra las dos tarifas. Necesita una Lambda que lea S3 y alimente Firehose |
 | CloudWatch unified data management (dic. 2025) | $0.25 (entrega de CloudTrail a CloudWatch Logs) + ingesta de CloudWatch Logs | Expone los logs como tablas Iceberg en S3 Tables administradas, sin cargo extra de storage. **Es el competidor administrado más directo** |
 | floe (Rust, arm64) | **~$0.001** de cómputo (estimado, **a validar con el benchmark**) | Más requests de S3 y compactación |
 
@@ -35,13 +35,15 @@ Alternativas: `trailberg`, `calving` (cuando un glaciar suelta un iceberg), `fer
 
 Estimado por mes (sin storage ni compactación):
 
-| Volumen | Security Lake | Firehose (con redondeo) | Lambda Python | floe (Rust) |
-|---|---|---|---|---|
-| 100 GB | ~$79 | ~$15 | ~$0.40 | ~$0.08 |
-| 1 TB | ~$785 | ~$150 | ~$4 | ~$0.80 |
-| 10 TB | ~$7.850 | ~$1.500 | ~$40 | ~$8 |
+| Volumen | Security Lake | Firehose | floe (benchmark: $0.022/GB) |
+|---|---|---|---|
+| 100 GB | ~$79 | ~$4.5 a $7.5 | ~$2.2 |
+| 1 TB | ~$785 | ~$45 a $75 | ~$22 |
+| 10 TB | ~$7.850 | ~$450 a $750 | ~$220 |
 
-Supuestos: Rust procesa ~30 MB/s y Python ~6 MB/s, sin comprimir, con 1.769 MB de memoria (1 vCPU) en arm64.
+Corregido el 19/12/2026. La estimación previa al benchmark (~$0.80 por TB para floe, ~$4 para Python) contaba solo el cómputo del parseo. En el número de floe el cómputo está medido y los requests son supuestos. Python no se midió.
+
+Supuestos de la estimación previa: Rust procesa ~30 MB/s y Python ~6 MB/s, sin comprimir, con 1.769 MB de memoria (1 vCPU) en arm64.
 Hay una referencia pública que hace casi lo mismo (stream de 1 GB de logs JSON comprimidos desde S3, descomprimir y parsear): Rust y Go tardan **~2 s**, Python **~12 s** (~6x), y los cold starts promedian ~30 ms en Rust contra ~325 ms en Python (scanner.dev). Ese benchmark no escribe Parquet ni hace commits, así que el nuestro va a dar números más bajos.
 
 ### 2.1 Competencia directa
