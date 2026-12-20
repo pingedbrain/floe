@@ -208,7 +208,7 @@ pub fn encode_key(key: &str) -> String {
 }
 
 /// One S3 notification (`ObjectCreated:Put`) for an existing object.
-pub fn notification_body(bucket: &str, key: &str, etag: &str, size: u64) -> String {
+pub fn notification(bucket: &str, key: &str, etag: &str, size: u64) -> serde_json::Value {
     serde_json::json!({
         "Records": [{
             "eventVersion": "2.1",
@@ -224,7 +224,10 @@ pub fn notification_body(bucket: &str, key: &str, etag: &str, size: u64) -> Stri
             }
         }]
     })
-    .to_string()
+}
+
+pub fn notification_body(bucket: &str, key: &str, etag: &str, size: u64) -> String {
+    notification(bucket, key, etag, size).to_string()
 }
 
 /// The queue side of a send, so tests can stand in for SQS.
@@ -319,7 +322,7 @@ impl Sender<'_> {
     }
 }
 
-async fn list_prefixes(
+pub(crate) async fn list_prefixes(
     s3: &S3,
     bucket: &str,
     prefix: &str,
@@ -339,7 +342,7 @@ async fn list_prefixes(
         let page = req
             .send()
             .await
-            .map_err(|e| BackfillError::S3(e.to_string()))?;
+            .map_err(|e| BackfillError::S3(DisplayErrorContext(e).to_string()))?;
         scan.list_calls += 1;
         out.extend(
             page.common_prefixes()
@@ -360,6 +363,8 @@ pub struct Item {
     pub etag: String,
     pub size: u64,
     pub archived: bool,
+    /// LastModified, in seconds since 1970.
+    pub modified_s: i64,
 }
 
 /// Walks one region folder in key order, from the `from` day to the `to` day, one page at a time.
@@ -406,7 +411,7 @@ impl<'a> RegionPager<'a> {
         let page = req
             .send()
             .await
-            .map_err(|e| BackfillError::S3(e.to_string()))?;
+            .map_err(|e| BackfillError::S3(DisplayErrorContext(e).to_string()))?;
         scan.list_calls += 1;
         let mut items = Vec::new();
         for obj in page.contents() {
@@ -425,6 +430,7 @@ impl<'a> RegionPager<'a> {
                         etag: obj.e_tag().unwrap_or_default().to_string(),
                         size: obj.size().unwrap_or(0).max(0) as u64,
                         archived,
+                        modified_s: obj.last_modified().map_or(0, |t| t.secs()),
                     });
                 }
                 Position::Before | Position::NotADay => {}
@@ -852,6 +858,7 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/CloudTrail/a b.json.gz".into(),
                 etag: "e1".into(),
+                check_table: false,
             }]
         );
     }

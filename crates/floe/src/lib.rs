@@ -7,6 +7,7 @@ pub mod key;
 pub mod ledger;
 pub mod metrics;
 pub mod process;
+pub mod reconcile;
 pub mod sink;
 
 fn sha256_hex(input: &str) -> String {

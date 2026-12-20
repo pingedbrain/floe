@@ -230,6 +230,23 @@ pub async fn prepare_object(
     })
 }
 
+/// An object without a ledger entry whose data file the table already has (reconcile): record it as
+/// completed. Nothing is read or written, so the file in the table stays as it is.
+pub async fn complete_known(
+    deps: &Deps,
+    bucket: &str,
+    key: &str,
+    etag: &str,
+) -> Result<DupReason, LedgerError> {
+    let pk = ledger_pk(bucket, key, etag);
+    let path = format!("data/{}", parquet_name(bucket, key, etag));
+    if deps.ledger.claim(&pk, now_us(), &path).await? == Claim::AlreadyCompleted {
+        return Ok(DupReason::AlreadyCompleted);
+    }
+    deps.ledger.complete(&pk).await?;
+    Ok(DupReason::AlreadyReferenced)
+}
+
 /// One object on its own: prepare, one `fast_append`, complete.
 pub async fn process_object(
     deps: &Deps,

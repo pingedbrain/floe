@@ -12,15 +12,15 @@ if [[ "${E2E_COMPOSE:-0}" == 1 ]]; then
 fi
 
 # One cargo at a time.
-CARGO=(env CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 cargo)
+CARGO=(env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo)
 # Local dev host: cap memory (systemd-run). CI runners have no systemd user manager, so skip the cap there.
 if command -v systemd-run >/dev/null && systemd-run --user --scope -q true 2>/dev/null; then
-  CARGO=(systemd-run --user --scope -q -p MemoryMax=7G -p MemorySwapMax=0 "${CARGO[@]}")
+  CARGO=(systemd-run --user --scope -q -p MemoryMax="${E2E_MEMORY_MAX:-4G}" -p MemorySwapMax=0 "${CARGO[@]}")
 fi
 
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
-"${CARGO[@]}" test -p floe --features test-hooks --test e2e_local -- --ignored --nocapture --test-threads=1 | tee "$out"
+"${CARGO[@]}" test -p floe --features test-hooks --test e2e_local --test backfill_local --test reconcile_local -- --ignored --nocapture --test-threads=1 | tee "$out"
 
 # Each E2E dataset prints: E2E_VERIFY namespace=<ns> table=<t> rows=<n> data_files=<f>
 grep -oP '^E2E_VERIFY \K.*' "$out" | while read -r line; do

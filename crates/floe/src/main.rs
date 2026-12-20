@@ -1,13 +1,15 @@
-//! Lambda entrypoint: SQS batches in, `ReportBatchItemFailures` out. `Deps` is built once per cold start.
+//! Lambda entrypoint: SQS batches in, `ReportBatchItemFailures` out; or the scheduled reconcile.
+//! `Deps` is built once per cold start.
 use std::sync::Arc;
 
 use aws_config::BehaviorVersion;
-use aws_lambda_events::event::sqs::{SqsBatchResponse, SqsEvent};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
-use floe::backfill::{self, BackfillArgs};
+use floe::backfill::{self, BackfillArgs, SqsQueue};
 use floe::handler::handle;
 use floe::ledger::{DynamoLedger, Ledger, MemoryLedger};
 use floe::process::Deps;
+use floe::reconcile::{self, Event};
 use floe::{Config, LedgerKind};
 use lambda_runtime::{Error, LambdaEvent, run, service_fn};
 
@@ -53,9 +55,36 @@ async fn main() -> Result<(), Error> {
     };
     let deps = Arc::new(Deps::new(cfg, ledger).await?);
 
-    run(service_fn(move |event: LambdaEvent<SqsEvent>| {
+    run(service_fn(move |event: LambdaEvent<serde_json::Value>| {
         let deps = deps.clone();
-        async move { Ok::<SqsBatchResponse, Error>(handle(&deps, event.payload).await) }
+        async move { invoke(&deps, event).await }
     }))
     .await
+}
+
+async fn invoke(
+    deps: &Deps,
+    event: LambdaEvent<serde_json::Value>,
+) -> Result<serde_json::Value, Error> {
+    let req = match reconcile::event(event.payload)? {
+        Event::Sqs(batch) => return Ok(serde_json::to_value(handle(deps, batch).await)?),
+        Event::Reconcile(req) => req,
+    };
+    let shared = aws_config::defaults(BehaviorVersion::latest()).load().await;
+    let queue = SqsQueue {
+        client: aws_sdk_sqs::Client::new(&shared),
+        url: req.queue_url.clone(),
+    };
+    let counts = reconcile::run(
+        &deps.s3,
+        deps.ledger.as_ref(),
+        &queue,
+        &req,
+        Utc::now(),
+        event.context.deadline(),
+        deps.custom_metrics,
+    )
+    .await
+    .inspect_err(|e| eprintln!("reconcile failed: {e}"))?;
+    Ok(serde_json::to_value(counts)?)
 }

@@ -1,11 +1,18 @@
 //! Idempotency ledger: claim before writing, complete after committing.
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use aws_sdk_dynamodb::Client;
+use aws_sdk_dynamodb::error::DisplayErrorContext;
 use aws_sdk_dynamodb::operation::update_item::builders::UpdateItemFluentBuilder;
-use aws_sdk_dynamodb::types::{AttributeValue, ReturnValue};
+use aws_sdk_dynamodb::types::{AttributeValue, KeysAndAttributes, ReturnValue};
+
+/// BatchGetItem: the API maximum of keys.
+const BATCH_GET: usize = 100;
+/// Calls in a row that answer no key at all before giving up, with a doubling wait in between.
+const BATCH_GET_STALLS: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
@@ -38,6 +45,8 @@ pub trait Ledger: Send + Sync {
         parquet_path: &str,
     ) -> Result<Claim, LedgerError>;
     async fn complete(&self, pk: &str) -> Result<(), LedgerError>;
+    /// The entries that exist among `pks` (no repeats), as pk to completed. Read only.
+    async fn entries(&self, pks: &[String]) -> Result<HashMap<String, bool>, LedgerError>;
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +97,14 @@ impl Ledger for MemoryLedger {
             e.completed = true;
         }
         Ok(())
+    }
+
+    async fn entries(&self, pks: &[String]) -> Result<HashMap<String, bool>, LedgerError> {
+        let map = self.0.lock().unwrap();
+        Ok(pks
+            .iter()
+            .filter_map(|pk| Some((pk.clone(), map.get(pk)?.completed)))
+            .collect())
     }
 }
 
@@ -185,6 +202,54 @@ impl Ledger for DynamoLedger {
             .map(|_| ())
             .map_err(|e| LedgerError::Backend(e.to_string()))
     }
+
+    async fn entries(&self, pks: &[String]) -> Result<HashMap<String, bool>, LedgerError> {
+        let backend = |e: String| LedgerError::Backend(e);
+        let mut found = HashMap::new();
+        for chunk in pks.chunks(BATCH_GET) {
+            let mut keys: Vec<HashMap<String, AttributeValue>> = chunk
+                .iter()
+                .map(|pk| HashMap::from([("pk".to_string(), s(pk))]))
+                .collect();
+            let mut stalls = 0;
+            while !keys.is_empty() {
+                let asked = keys.len();
+                let request = KeysAndAttributes::builder()
+                    .set_keys(Some(keys))
+                    .projection_expression("pk, completed")
+                    .build()
+                    .map_err(|e| backend(e.to_string()))?;
+                let out = self
+                    .client
+                    .batch_get_item()
+                    .request_items(&self.table, request)
+                    .send()
+                    .await
+                    .map_err(|e| backend(DisplayErrorContext(e).to_string()))?;
+                for item in out.responses.unwrap_or_default().into_values().flatten() {
+                    let pk = item.get("pk").and_then(|v| v.as_s().ok());
+                    let pk = pk.ok_or_else(|| backend("entry without pk".into()))?;
+                    let completed = item.get("completed").and_then(|v| v.as_bool().ok());
+                    found.insert(pk.clone(), completed == Some(&true));
+                }
+                // Throttled, or over 16 MB: ask again for what was not answered.
+                keys = out
+                    .unprocessed_keys
+                    .unwrap_or_default()
+                    .remove(&self.table)
+                    .map(|k| k.keys)
+                    .unwrap_or_default();
+                if keys.len() == asked {
+                    stalls += 1;
+                    if stalls == BATCH_GET_STALLS {
+                        return Err(backend(format!("{asked} keys left unprocessed")));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50 << stalls)).await;
+                }
+            }
+        }
+        Ok(found)
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +344,123 @@ mod dynamo_request_tests {
     }
 }
 
+/// `entries` against a stand-in HTTP server: the real client, request and response formats.
+#[cfg(test)]
+mod dynamo_batch_get_tests {
+    use super::*;
+    use aws_sdk_dynamodb::config::{BehaviorVersion, Credentials, Region};
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    /// Answers each request with `answer(requested pks)`; returns the ledger and the pks per call.
+    fn ledger_with(
+        answer: impl Fn(&[String]) -> Value + Send + 'static,
+    ) -> (DynamoLedger, Arc<StdMutex<Vec<Vec<String>>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let seen = calls.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0);
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let pks: Vec<String> = body["RequestItems"]["t"]["Keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|k| k["pk"]["S"].as_str().unwrap().to_string())
+                    .collect();
+                let out = answer(&pks).to_string();
+                seen.lock().unwrap().push(pks);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/x-amz-json-1.0\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{out}",
+                    out.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = Client::from_conf(
+            aws_sdk_dynamodb::Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .region(Region::new("us-east-1"))
+                .endpoint_url(url)
+                .credentials_provider(Credentials::new("k", "s", None, None, "test"))
+                .build(),
+        );
+        let table = "t".into();
+        (DynamoLedger { client, table }, calls)
+    }
+
+    fn unprocessed(pks: &[String]) -> Value {
+        if pks.is_empty() {
+            return json!({});
+        }
+        let keys: Vec<Value> = pks.iter().map(|p| json!({"pk": {"S": p}})).collect();
+        json!({"t": {"Keys": keys, "ProjectionExpression": "pk, completed"}})
+    }
+
+    /// pk "0" is completed, "1" pending, "2" absent, "3" completed and so on.
+    fn items(pks: &[String]) -> Vec<Value> {
+        pks.iter()
+            .filter_map(|p| match p.parse::<u32>().unwrap() % 3 {
+                0 => Some(json!({"pk": {"S": p}, "completed": {"BOOL": true}})),
+                1 => Some(json!({"pk": {"S": p}, "completed": {"BOOL": false}})),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_key_is_answered_across_pages_and_unprocessed_keys() {
+        // At most 60 keys answered per call, as when DynamoDB throttles or hits 16 MB.
+        let (ledger, calls) = ledger_with(|pks| {
+            let (now, later) = pks.split_at(pks.len().min(60));
+            json!({"Responses": {"t": items(now)}, "UnprocessedKeys": unprocessed(later)})
+        });
+        let pks: Vec<String> = (0..250).map(|i| i.to_string()).collect();
+        let found = ledger.entries(&pks).await.unwrap();
+        for pk in &pks {
+            let want = match pk.parse::<u32>().unwrap() % 3 {
+                0 => Some(&true),
+                1 => Some(&false),
+                _ => None,
+            };
+            assert_eq!(found.get(pk), want, "{pk}");
+        }
+        let calls = calls.lock().unwrap();
+        assert!(calls.iter().all(|c| c.len() <= 100), "the API limit");
+        assert!(calls.len() > 3);
+    }
+
+    /// A key that was never answered must not look like an absent entry.
+    #[tokio::test]
+    async fn keys_left_unprocessed_are_an_error() {
+        let (ledger, _) =
+            ledger_with(|pks| json!({"Responses": {"t": []}, "UnprocessedKeys": unprocessed(pks)}));
+        assert!(ledger.entries(&["0".to_string()]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn no_keys_make_no_call() {
+        let (ledger, calls) = ledger_with(|_| json!({}));
+        assert!(ledger.entries(&[]).await.unwrap().is_empty());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +513,17 @@ mod tests {
                 parquet_path: "data/a.parquet".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn entries_tells_completed_pending_and_absent_apart() {
+        let ledger = MemoryLedger::default();
+        ledger.claim("done", 1, "a").await.unwrap();
+        ledger.complete("done").await.unwrap();
+        ledger.claim("pending", 1, "b").await.unwrap();
+        let pks = ["done", "pending", "absent"].map(String::from);
+        let found = ledger.entries(&pks).await.unwrap();
+        let want = [("done".to_string(), true), ("pending".to_string(), false)];
+        assert_eq!(found, HashMap::from(want));
     }
 }

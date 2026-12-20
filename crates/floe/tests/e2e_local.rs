@@ -1418,3 +1418,83 @@ async fn overlapping_concurrent_batches_ingest_each_object_once() {
     assert_eq!(total_records(&deps).await, Some("36".into()));
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=36 data_files=12");
 }
+
+/// The same body with the mark that reconcile adds.
+fn marked(body: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(body).unwrap();
+    v[floe::handler::CHECK_TABLE] = true.into();
+    v.to_string()
+}
+
+/// The ledger was lost (or the object came from 0.1.0): reconcile sends objects that are already in
+/// the table. They are recognised without reading them again, also when `OPTIMIZE` has rewritten
+/// their files, and the ledger learns them. A really missed object of the same batch is ingested.
+#[tokio::test]
+#[ignore]
+async fn reconciled_object_already_in_the_table_is_not_ingested_again() {
+    for optimized in [false, true] {
+        let ns = unique_namespace();
+        let first = deps(Arc::new(MemoryLedger::default()), &ns).await;
+        let known = uploaded_messages(&first, 2).await;
+        assert!(failed_ids(&handle(&first, event_of(&known)).await).is_empty());
+        if optimized {
+            pyiceberg("external_rewrite.py", &ns);
+            let later = uploaded_messages(&first, 1).await;
+            handle(&first, event_of(&later)).await;
+        }
+        let rows: u32 = total_records(&first).await.unwrap().parse().unwrap();
+
+        // Without the source objects any GET fails: the known ones must be recognised before that.
+        for (_, body) in &known {
+            let Ok(floe::handler::Plan::Objects(o)) = floe::handler::plan(body) else {
+                panic!("expected objects");
+            };
+            let delete = first.s3.delete_object().bucket(BUCKET).key(&o[0].key);
+            delete.send().await.unwrap();
+        }
+
+        let ledger = Arc::new(MemoryLedger::default());
+        let deps = deps(ledger.clone(), &ns).await;
+        let missed = uploaded_messages(&deps, 1).await;
+        let batch = [
+            ("known0".to_string(), marked(&known[0].1)),
+            ("missed".to_string(), marked(&missed[0].1)),
+            ("known1".to_string(), marked(&known[1].1)),
+        ];
+        let (out, counts) = handle_counted(&deps, event_of(&batch)).await;
+        assert!(failed_ids(&out).is_empty());
+        let reasons: Vec<_> = counts.iter().map(|c| c.reason).collect();
+        assert_eq!(reasons, vec!["already_referenced"; 2], "{optimized}");
+        assert_eq!(total_records(&deps).await, Some((rows + 3).to_string()));
+
+        // Completed in the new ledger: the next reconcile does not send them again.
+        let pks: Vec<String> = batch
+            .iter()
+            .map(|(_, body)| {
+                let Ok(floe::handler::Plan::Objects(o)) = floe::handler::plan(body) else {
+                    panic!("expected objects");
+                };
+                ledger_pk(&o[0].bucket, &o[0].key, &o[0].etag)
+            })
+            .collect();
+        let entries = ledger.entries(&pks).await.unwrap();
+        assert!(pks.iter().all(|pk| entries.get(pk) == Some(&true)));
+    }
+}
+
+/// The table check must fail the message, not guess, when the table cannot be read.
+#[tokio::test]
+#[ignore]
+async fn reconciled_object_fails_when_the_table_cannot_be_checked() {
+    let ns = unique_namespace();
+    let first = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let known = uploaded_messages(&first, 1).await;
+    handle(&first, event_of(&known)).await;
+    delete_current_manifests(&first).await;
+
+    let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let batch = [("m0".to_string(), marked(&known[0].1))];
+    let out = handle(&deps, event_of(&batch)).await;
+    assert_eq!(failed_ids(&out), vec!["m0"]);
+    assert_eq!(table_state(&deps).await.0, 1, "nothing was committed");
+}

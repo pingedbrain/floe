@@ -8,8 +8,9 @@ use crate::metrics;
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::process::{Deps, DupReason, Outcome, Prepared, prepare_object};
-use crate::sink::{BatchCommit, SinkError};
+use crate::parquet_name;
+use crate::process::{Deps, DupReason, Outcome, Prepared, complete_known, prepare_object};
+use crate::sink::{BatchCommit, SinkError, referenced_names};
 
 #[derive(Debug, Deserialize)]
 pub struct S3Record {
@@ -47,9 +48,15 @@ pub struct EventBridgeObject {
     pub etag: String,
 }
 
+/// Field that reconcile adds next to `Records`. S3 never sends it. It only adds a check, and any value
+/// but `true` means no, so it cannot make a real notification fail or be skipped.
+pub const CHECK_TABLE: &str = "floeCheckTable";
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Notification {
+    #[serde(default, rename = "floeCheckTable")]
+    check_table: serde_json::Value,
     #[serde(default)]
     records: Option<Vec<S3Record>>,
     #[serde(default)]
@@ -66,6 +73,8 @@ pub struct ObjectRef {
     pub bucket: String,
     pub key: String,
     pub etag: String,
+    /// Look for the object in the table before ingesting it (reconcile).
+    pub check_table: bool,
 }
 
 #[derive(Debug)]
@@ -90,8 +99,10 @@ pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
             bucket: detail.bucket.name,
             key: detail.object.key,
             etag: detail.object.etag,
+            check_table: false,
         }]));
     }
+    let check_table = note.check_table == serde_json::Value::Bool(true);
     match note.records {
         Some(records) => Ok(Plan::Objects(
             records
@@ -100,6 +111,7 @@ pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
                     bucket: r.s3.bucket.name,
                     key: decode_key(&r.s3.object.key),
                     etag: r.s3.object.etag,
+                    check_table,
                 })
                 .collect(),
         )),
@@ -173,10 +185,36 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
     // order. Lazily, so a batch of skips never loads the table.
     let mut base = None;
 
+    let plans: Vec<_> = event
+        .records
+        .iter()
+        .map(|m| plan(m.body.as_deref().unwrap_or_default()))
+        .collect();
+    // Objects that ask for it are looked up in the whole table, in one pass for the batch. This is
+    // also before the first claim and against `base`, so the commit only has to look at what was
+    // committed since, as for any new object.
+    let names: HashSet<String> = plans
+        .iter()
+        .filter_map(|p| match p {
+            Ok(Plan::Objects(objects)) => Some(objects),
+            _ => None,
+        })
+        .flatten()
+        .filter(|o| o.check_table)
+        .map(|o| parquet_name(&o.bucket, &o.key, &o.etag))
+        .collect();
+    let known = if names.is_empty() {
+        Ok(HashSet::new())
+    } else {
+        match deps.sink.load().await {
+            Ok(t) => referenced_names(base.insert(t), &names).await,
+            Err(e) => Err(e),
+        }
+    };
+
     // All records are attempted, even after one fails. A message fails if any record did.
-    for (i, message) in event.records.iter().enumerate() {
-        let body = message.body.as_deref().unwrap_or_default();
-        let objects = match plan(body) {
+    for (i, plan) in plans.into_iter().enumerate() {
+        let objects = match plan {
             Ok(Plan::Ack) => continue,
             Ok(Plan::Objects(objects)) => objects,
             Err(e) => {
@@ -193,6 +231,33 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
                     reason,
                 });
                 continue;
+            }
+            if object.check_table {
+                let name = parquet_name(&object.bucket, key, &object.etag);
+                let done = match &known {
+                    Ok(known) if !known.contains(&name) => None,
+                    Ok(_) => Some(
+                        complete_known(deps, &object.bucket, key, &object.etag)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    ),
+                    Err(e) => Some(Err(format!("table check: {e}"))),
+                };
+                match done {
+                    None => {}
+                    Some(Ok(reason)) => {
+                        counts.push(Count {
+                            name: "DuplicateObjects",
+                            reason: reason.as_str(),
+                        });
+                        continue;
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("failed {key}: {e}");
+                        failed[i] = true;
+                        continue;
+                    }
+                }
             }
             let table = match &base {
                 Some(t) => t,
@@ -361,6 +426,7 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/CloudTrail/x.json.gz".into(),
                 etag: "e1".into(),
+                check_table: false,
             }]
         );
     }
@@ -421,8 +487,26 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/x.json.gz".into(),
                 etag: "e1".into(),
+                check_table: false,
             }]
         );
+    }
+
+    #[test]
+    fn only_true_asks_for_the_table_check_and_no_value_breaks_the_notification() {
+        for (value, want) in [
+            ("true", true),
+            ("false", false),
+            ("\"true\"", false),
+            ("{}", false),
+            ("null", false),
+        ] {
+            let body = RECORD_BODY.replacen('{', &format!("{{\"{CHECK_TABLE}\":{value},"), 1);
+            let Ok(Plan::Objects(objects)) = plan(&body) else {
+                panic!("{value} must not break the notification");
+            };
+            assert_eq!(objects[0].check_table, want, "{value}");
+        }
     }
 
     #[test]

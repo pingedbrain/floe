@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use arrow_array::RecordBatch;
 use arrow_cast::cast;
 use iceberg::spec::{
-    DataFile, FormatVersion, Literal, PartitionKey, Struct, Transform, UnboundPartitionSpec,
+    DataFile, FormatVersion, Literal, ManifestEntry, ManifestFile, PartitionKey, Struct, Transform,
+    UnboundPartitionSpec,
 };
 use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
@@ -269,32 +270,67 @@ impl Sink {
         }
 
         let mut found = HashSet::new();
-        let mut reads = JoinSet::new();
-        let mut manifests = manifests.into_values();
-        loop {
-            while reads.len() < MANIFEST_READS
-                && let Some(m) = manifests.next()
+        for_each_entry(table, manifests.into_values(), |sequence, entry| {
+            let path = entry.file_path();
+            // A removed file still counts when an attempt of this object put it there. Not for
+            // a new claim under the forced check: the operator may have deleted the rows and
+            // the ledger entry to ingest the object again.
+            if paths.contains(path)
+                && (entry.is_alive() || sequence > since || resumed.contains(path))
             {
-                let reader = table.manifest_reader();
-                reads.spawn(async move { (m.sequence_number, reader.read(&m).await) });
+                found.insert(path.to_string());
             }
-            let Some(read) = reads.join_next().await else {
-                return Ok(found);
-            };
-            let (sequence, manifest) = read.expect("manifest read task panicked");
-            for entry in manifest?.entries() {
-                let path = entry.file_path();
-                // A removed file still counts when an attempt of this object put it there. Not for
-                // a new claim under the forced check: the operator may have deleted the rows and
-                // the ledger entry to ingest the object again.
-                if paths.contains(path)
-                    && (entry.is_alive() || sequence > since || resumed.contains(path))
-                {
-                    found.insert(path.to_string());
-                }
-            }
+        })
+        .await?;
+        Ok(found)
+    }
+}
+
+/// Calls `visit` with the sequence number of the manifest and each of its entries.
+async fn for_each_entry(
+    table: &Table,
+    manifests: impl IntoIterator<Item = ManifestFile>,
+    mut visit: impl FnMut(i64, &ManifestEntry),
+) -> Result<(), SinkError> {
+    let mut manifests = manifests.into_iter();
+    let mut reads = JoinSet::new();
+    loop {
+        while reads.len() < MANIFEST_READS
+            && let Some(m) = manifests.next()
+        {
+            let reader = table.manifest_reader();
+            reads.spawn(async move { (m.sequence_number, reader.read(&m).await) });
+        }
+        let Some(read) = reads.join_next().await else {
+            return Ok(());
+        };
+        let (sequence, manifest) = read.expect("manifest read task panicked");
+        for entry in manifest?.entries() {
+            visit(sequence, entry);
         }
     }
+}
+
+/// Which of these data file names (the last part of the path) the table holds, or held: an entry of
+/// a removed file counts, because `OPTIMIZE` moved its rows to another file. Reads every manifest of
+/// the current snapshot, once for all the names.
+pub async fn referenced_names(
+    table: &Table,
+    names: &HashSet<String>,
+) -> Result<HashSet<String>, SinkError> {
+    let mut found = HashSet::new();
+    let Some(snapshot) = table.metadata().current_snapshot() else {
+        return Ok(found);
+    };
+    let list = table.manifest_list_reader(snapshot).load().await?;
+    for_each_entry(table, list.entries().iter().cloned(), |_, entry| {
+        let name = entry.file_path().rsplit('/').next().unwrap_or_default();
+        if names.contains(name) {
+            found.insert(name.to_string());
+        }
+    })
+    .await?;
+    Ok(found)
 }
 
 /// The default spec's layout. Tables created by floe are `day(event_time)`; older ones may be
