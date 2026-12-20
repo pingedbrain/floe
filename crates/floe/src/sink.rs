@@ -130,8 +130,11 @@ impl Sink {
         };
 
         let ns = NamespaceIdent::new(cfg.namespace.clone());
-        if !catalog.namespace_exists(&ns).await? {
-            catalog.create_namespace(&ns, HashMap::new()).await?;
+        if !catalog.namespace_exists(&ns).await?
+            && let Err(e) = catalog.create_namespace(&ns, HashMap::new()).await
+            && !catalog.namespace_exists(&ns).await?
+        {
+            return Err(e.into()); // Not a cold start that created it first.
         }
         let ident = TableIdent::new(ns.clone(), cfg.table.clone());
         ensure_table(catalog.as_ref(), &ns, &ident).await?;
@@ -459,7 +462,7 @@ async fn ensure_table(
         .with_spec_id(0)
         .add_partition_field(source, "event_day", Transform::Day)?
         .build();
-    catalog
+    let created = catalog
         .create_table(
             ns,
             TableCreation::builder()
@@ -474,8 +477,12 @@ async fn ensure_table(
                 )
                 .build(),
         )
-        .await?;
-    Ok(())
+        .await;
+    // Two cold starts can both find it missing. The one that loses the race finds it there.
+    match created {
+        Err(e) if !catalog.table_exists(ident).await? => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// zstd at its fastest level: on real objects higher levels take longer for the same size. No

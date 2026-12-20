@@ -1173,6 +1173,23 @@ async fn replay_of_half_committed_batch_adds_no_duplicates() {
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=60 data_files=20");
 }
 
+/// Several cold starts at once on a new namespace: every one starts, whoever creates the table.
+#[tokio::test]
+#[ignore]
+async fn simultaneous_cold_starts_all_start() {
+    let ns = unique_namespace();
+    let starts = (0..8).map(|_| {
+        let cfg = Config {
+            namespace: ns.clone(),
+            ..local_config("unused")
+        };
+        tokio::spawn(async move { Sink::from_config(&cfg).await.map(|_| ()) })
+    });
+    for start in starts.collect::<Vec<_>>() {
+        start.await.unwrap().unwrap();
+    }
+}
+
 /// New tables carry the commit retry properties that `Sink::commit_batch` reads.
 #[tokio::test]
 #[ignore]
