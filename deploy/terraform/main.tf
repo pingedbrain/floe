@@ -390,8 +390,33 @@ data "aws_iam_policy_document" "lambda" {
 
   statement {
     sid       = "Ledger"
-    actions   = ["dynamodb:UpdateItem", "dynamodb:GetItem"]
+    actions   = concat(["dynamodb:UpdateItem", "dynamodb:GetItem"], var.reconcile_enabled ? ["dynamodb:BatchGetItem"] : [])
     resources = [aws_dynamodb_table.ledger.arn]
+  }
+
+  # Reconcile: list the source objects and queue the ones that were never notified. A bucket in
+  # another account also needs output source_bucket_list_policy_statement in its policy.
+  dynamic "statement" {
+    for_each = var.reconcile_enabled ? [1] : []
+    content {
+      sid       = "ListSource"
+      actions   = ["s3:ListBucket"]
+      resources = [local.source_bucket_arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["${var.source_prefix}*"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.reconcile_enabled ? [1] : []
+    content {
+      sid       = "SendMissed"
+      actions   = ["sqs:SendMessage"]
+      resources = [aws_sqs_queue.ingest.arn]
+    }
   }
 
   # Glue Iceberg catalog: the table is created by the function on first run.
@@ -478,6 +503,82 @@ resource "aws_lambda_event_source_mapping" "backfill" {
   }
 }
 
+# ---------------------------------------------------------------- reconcile (scheduled)
+
+# S3 can miss notifications, above all in the minutes after they are configured, and never resends
+# them. Once a day the same Lambda lists the last days of the bucket and queues what the ledger does
+# not know (docs/design.md 8.9).
+resource "aws_scheduler_schedule" "reconcile" {
+  count                        = var.reconcile_enabled ? 1 : 0
+  name                         = "${var.name_prefix}reconcile"
+  schedule_expression          = var.reconcile_schedule
+  schedule_expression_timezone = "UTC"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = aws_lambda_function.ingest.arn
+    role_arn = aws_iam_role.reconcile[0].arn
+    input = jsonencode({
+      reconcile = {
+        bucket        = local.source_bucket_name
+        prefix        = var.source_prefix
+        lookback_days = var.reconcile_lookback_days
+        queue_url     = aws_sqs_queue.ingest.id
+      }
+    })
+    # Retries of the delivery. A run that fails is retried by Lambda (two more times).
+    retry_policy {
+      maximum_retry_attempts = 3
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.reconcile]
+}
+
+resource "aws_iam_role" "reconcile" {
+  count              = var.reconcile_enabled ? 1 : 0
+  name               = "${var.name_prefix}reconcile"
+  assume_role_policy = data.aws_iam_policy_document.assume_scheduler[0].json
+}
+
+data "aws_iam_policy_document" "reconcile" {
+  count = var.reconcile_enabled ? 1 : 0
+  statement {
+    sid       = "InvokeIngest"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.ingest.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "reconcile" {
+  count  = var.reconcile_enabled ? 1 : 0
+  name   = "${var.name_prefix}reconcile"
+  role   = aws_iam_role.reconcile[0].id
+  policy = data.aws_iam_policy_document.reconcile[0].json
+}
+
+# A run that fails leaves no message in the DLQ, so it needs its own alarm. It also sees an ingest
+# invocation that crashes or times out.
+resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
+  count               = var.reconcile_enabled ? 1 : 0
+  alarm_name          = "${var.name_prefix}ingest-errors"
+  alarm_description   = "A floe Lambda invocation failed: a reconcile run that could not check everything, or an ingest batch that crashed or timed out. See the log group."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  dimensions          = { FunctionName = aws_lambda_function.ingest.function_name }
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
+  ok_actions          = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
+}
+
 # ---------------------------------------------------------------- maintenance (Athena, scheduled)
 
 # Snapshot expiration and orphan removal run as Athena queries on a schedule. floe creates the Iceberg
@@ -499,7 +600,7 @@ resource "aws_athena_workgroup" "maintenance" {
 }
 
 data "aws_iam_policy_document" "assume_scheduler" {
-  count = var.maintenance_enabled ? 1 : 0
+  count = var.maintenance_enabled || var.reconcile_enabled ? 1 : 0
   statement {
     actions = ["sts:AssumeRole"]
     principals {

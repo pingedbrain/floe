@@ -70,7 +70,7 @@ variable "purpose_tag" {
 }
 
 variable "alarm_sns_topic_arn" {
-  description = "Optional SNS topic ARN for the DLQ alarm. Null = alarm exists, no action."
+  description = "Optional SNS topic ARN for the DLQ alarm and the Lambda errors alarm. Null = the alarms exist, no action."
   type        = string
   default     = null
 }
@@ -168,7 +168,7 @@ variable "backfill_enabled" {
 }
 
 variable "custom_metrics_enabled" {
-  description = "Publish floe's counters as CloudWatch custom metrics (EMF, namespace Floe). Off by default: the same values are always logged as JSON lines. CloudWatch charges $0.30 per metric per month after the first 10; floe emits at least 5, one per metric name and reason. The DLQ alarm does not use them."
+  description = "Publish floe's counters as CloudWatch custom metrics (EMF, namespace Floe). Off by default: the same values are always logged as JSON lines. CloudWatch charges $0.30 per metric per month after the first 10; floe emits at least 5, one per metric name and reason, and reconcile_enabled adds 2. The DLQ alarm does not use them."
   type        = bool
   default     = false
 }
@@ -177,4 +177,26 @@ variable "full_duplicate_check" {
   description = "Compare every new file with every manifest of the table on each commit, as 0.1.0 did. Off by default: its cost grows with the number of commits. Turn it on while the ledger does not know objects that are already in the table: after an upgrade from 0.1.0 while old messages are redriven or old objects are backfilled, or after the ledger table was lost or recreated."
   type        = bool
   default     = false
+}
+
+variable "reconcile_enabled" {
+  description = "Once a day, look for CloudTrail objects that S3 never notified (no ledger entry) and queue them. Adds s3:ListBucket on source_prefix, dynamodb:BatchGetItem and sqs:SendMessage to the ingest queue for the Lambda, and an alarm on Lambda errors. The first run on an existing bucket also ingests the last reconcile_lookback_days from before the install. A bucket in another account must allow the listing (output source_bucket_list_policy_statement), or every run fails."
+  type        = bool
+  default     = true
+}
+
+variable "reconcile_schedule" {
+  description = "EventBridge Scheduler expression (UTC) for the reconcile run."
+  type        = string
+  default     = "cron(0 5 * * ? *)"
+}
+
+variable "reconcile_lookback_days" {
+  description = "Full UTC days before today that a reconcile run checks, by CloudTrail delivery date. Today is always included. Keep it at least as long as the time between two runs."
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.reconcile_lookback_days >= 0 && floor(var.reconcile_lookback_days) == var.reconcile_lookback_days
+    error_message = "reconcile_lookback_days must be a whole number, 0 or more."
+  }
 }

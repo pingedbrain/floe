@@ -24,7 +24,7 @@ terraform apply -var create_trail=true   # create_trail=false: no CloudTrail tra
 
 The state is local (`terraform.tfstate`, gitignored). Do not commit it.
 
-A new notification can take about five minutes to start working, and S3 does not resend what it missed. About ten minutes after the first apply, or after changing `source_events`, run `floe backfill` for today's date (see the root README).
+A new notification can take about five minutes to start working, and S3 does not resend what it missed. The daily reconcile picks those objects up (below). With `reconcile_enabled = false`, run `floe backfill` for today's date about ten minutes after the first apply or after changing `source_events`.
 
 ## Existing source bucket
 
@@ -51,18 +51,34 @@ The same-account rule for `eventbridge` and `s3` is not checked at plan time: th
 Other options for an existing bucket:
 - `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account needs a key policy that allows the `lambda_role_arn` output to decrypt.
 - `source_prefix` (default `AWSLogs/`): used by the notification filter, the EventBridge pattern and the IAM read policy. Organization trails live under the same prefix as `AWSLogs/<org-id>/<account>/CloudTrail/...`.
-- Another account: the Lambda role also needs read access through the owner's bucket policy. `terraform output -raw source_bucket_policy_statement` prints the statement to add. The cross-account path (bucket policy, KMS and SNS subscribe) is written from the AWS documentation and has not been tested across real accounts.
+- Another account: the Lambda role also needs read access through the owner's bucket policy. `terraform output -raw source_bucket_policy_statement` prints the statement to add. The daily reconcile also lists the bucket, so add the statement of `terraform output -raw source_bucket_list_policy_statement` too (`s3:ListBucket`, limited to `source_prefix`), or set `reconcile_enabled = false`: without it every run fails with AccessDenied and the `ingest-errors` alarm fires. The cross-account path (bucket policy, KMS and SNS subscribe) is written from the AWS documentation and has not been tested across real accounts.
 
 ## Backfill queue
 
 Off by default. With `backfill_enabled = true` the module creates a second queue, `backfill_queue_url`, for `floe backfill` (see the root README), together with its consumer, so a backfill cannot be sent to a queue that nobody reads. An idle event source mapping makes about 380 empty SQS receives per hour (about $0.11 per month at list price), so turn it off when you are done: **only when the queue is empty**, because that deletes the queue and any notification in it (a re-run of `floe backfill` sends them again). It feeds the same Lambda with its own event source mapping capped at 2 Lambdas, so a backfill cannot take all the writers from live ingestion. It shares the DLQ. Redrive is the same as for the ingest queue.
+
+## Reconcile (daily, `reconcile_enabled`, on by default)
+
+EventBridge Scheduler invokes the ingest Lambda once a day. It lists the delivery-date folders of the last `reconcile_lookback_days` (2) and today, looks each object up in the ledger, and sends the ones without an entry to the ingest queue. See the root README for what it counts and skips.
+
+| Variable | Default | |
+|---|---|---|
+| `reconcile_enabled` | `true` | `false` removes the schedule, its role, the alarm and the extra permissions. |
+| `reconcile_schedule` | `cron(0 5 * * ? *)` | UTC. |
+| `reconcile_lookback_days` | `2` | Keep it at least as long as the time between two runs. |
+
+- **Permissions it adds to the Lambda:** `s3:ListBucket` on the source bucket for `source_prefix`, `dynamodb:BatchGetItem` on the ledger, `sqs:SendMessage` to the ingest queue. The scheduler role can only invoke this Lambda.
+- **First run on an existing bucket:** objects of the last two days from before the install have no ledger entry, so they are ingested.
+- **Failures:** a listing, ledger or queue error, or a window too large for the Lambda timeout, fails the invocation. Lambda retries it twice. `aws_cloudwatch_metric_alarm.lambda_errors` (`<prefix>ingest-errors`) fires on any failed invocation of the function and uses `alarm_sns_topic_arn`. For a window that is too large, raise `lambda_timeout_s` (at most 900) or lower `reconcile_lookback_days`.
+- **Upgrade from 0.1.0, or a lost ledger:** the window's objects have no entry, so they are all sent. The Lambda looks for them in the whole table first, so they are recorded and not ingested again. Exception: if `OPTIMIZE` ran twice since they were ingested, their trace is gone and they are ingested twice. Only with an `optimize_schedule` more frequent than the window; then start with `reconcile_enabled = false` for three days.
+- Run it now: `aws scheduler get-schedule --name floe-reconcile --query Target.Input --output text > req.json`, then `aws lambda invoke --function-name floe-ingest --cli-binary-format raw-in-base64-out --payload file://req.json out.json`.
 
 ## Cost options
 
 | Variable | Default | Turn it on |
 |---|---|---|
 | `backfill_enabled` | `false` | While you run `floe backfill`. |
-| `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 5 (one per metric name and reason). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
+| `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 7 (one per metric name and reason, with reconcile on). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
 | `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, so turn it off afterwards. |
 
 ## Alarm on the DLQ

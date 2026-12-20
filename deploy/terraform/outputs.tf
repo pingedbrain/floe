@@ -53,6 +53,18 @@ output "source_bucket_policy_statement" {
   })
 }
 
+output "source_bucket_list_policy_statement" {
+  description = "Second statement for that bucket policy, so reconcile can list the bucket (not tested across real accounts). Null with reconcile_enabled = false."
+  value = var.reconcile_enabled ? jsonencode({
+    Sid       = "FloeListCloudTrail"
+    Effect    = "Allow"
+    Principal = { AWS = aws_iam_role.lambda.arn }
+    Action    = ["s3:ListBucket"]
+    Resource  = local.source_bucket_arn
+    Condition = { StringLike = { "s3:prefix" = "${var.source_prefix}*" } }
+  }) : null
+}
+
 output "log_group" {
   value = aws_cloudwatch_log_group.lambda.name
 }
