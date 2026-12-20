@@ -88,13 +88,13 @@ variable "table_name" {
 }
 
 variable "maintenance_enabled" {
-  description = "Create the scheduled Athena maintenance (retention, VACUUM, weekly OPTIMIZE). Off by default."
+  description = "Create the scheduled Athena maintenance (daily retention, VACUUM and OPTIMIZE). On by default: without it the table keeps one small file per object and a copy of its metadata per commit, so storage and query cost keep growing."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "snapshot_retention_s" {
-  description = "vacuum_max_snapshot_age_seconds: snapshots older than this are expired by VACUUM. Athena default is 5 days."
+  description = "vacuum_max_snapshot_age_seconds: snapshots older than this are expired by VACUUM. Athena default is 5 days. The duplicate check of a retry uses the snapshots from before each OPTIMIZE, so keep it longer than you may take to redrive the DLQ."
   type        = number
   default     = 432000
 }
@@ -112,9 +112,9 @@ variable "vacuum_schedule" {
 }
 
 variable "optimize_schedule" {
-  description = "EventBridge Scheduler expression for the weekly OPTIMIZE ... REWRITE DATA USING BIN_PACK."
+  description = "EventBridge Scheduler expression for OPTIMIZE ... REWRITE DATA USING BIN_PACK."
   type        = string
-  default     = "cron(0 4 ? * SUN *)"
+  default     = "cron(0 4 * * ? *)"
 }
 
 variable "source_bucket" {
