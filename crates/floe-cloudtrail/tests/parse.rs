@@ -421,3 +421,28 @@ fn by_day_of_empty_records_is_no_parts() {
     let parts = parse_cloudtrail_by_day(EMPTY_RECORDS, &ctx()).unwrap();
     assert!(parts.is_empty());
 }
+
+#[test]
+fn strings_with_escapes_and_unicode_are_decoded() {
+    let b = one_record(
+        r#"{"eventID":"a","eventTime":"2026-12-17T00:00:00Z","userAgent":"a\"b\\c\u00e9\n","errorMessage":"ñ"}"#,
+    );
+    assert_eq!(str_col(&b, "user_agent").value(0), "a\"b\\c\u{e9}\n");
+    assert_eq!(str_col(&b, "error_message").value(0), "ñ");
+}
+
+#[test]
+fn extra_key_with_escapes_stays_valid_json() {
+    let b =
+        one_record(r#"{"eventID":"a","eventTime":"2026-12-17T00:00:00Z","z\"k":[1, 2],"a":null}"#);
+    assert_eq!(extra_col(&b).value(0), r#"{"a":null,"z\"k":[1, 2]}"#);
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_a_data_error() {
+    let json = b"{\"Records\":[{\"eventID\":\"\xff\",\"eventTime\":\"2026-12-17T00:00:00Z\"}]}";
+    assert!(matches!(
+        parse_cloudtrail(json, &ctx()),
+        Err(CoreError::Json(_))
+    ));
+}

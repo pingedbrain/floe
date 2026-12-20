@@ -1,7 +1,11 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::Read;
 use std::sync::Arc;
 
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 use arrow_array::{
@@ -21,51 +25,136 @@ pub struct RowContext {
     pub ingested_at_us: i64,
 }
 
+/// Size of the unzipped data, from the last 4 bytes of the gzip file. Only a hint (the file may be
+/// corrupt), so it is capped at the best ratio gzip can reach.
+pub fn unzipped_size(gz: &[u8]) -> usize {
+    let size = gz.last_chunk().map_or(0, |b| u32::from_le_bytes(*b));
+    (size as usize).min(gz.len().saturating_mul(1032))
+}
+
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
-    let mut out = Vec::new();
+    // With some room to spare: `read_to_end` grows a full buffer before it sees the end.
+    let mut out = Vec::with_capacity(unzipped_size(bytes) + 32);
     GzDecoder::new(bytes)
         .read_to_end(&mut out)
         .map_err(CoreError::Gzip)?;
     Ok(out)
 }
 
-#[derive(serde::Deserialize)]
-struct Root {
-    #[serde(rename = "Records")]
-    records: Option<Vec<Box<serde_json::value::RawValue>>>,
+/// A JSON string: borrowed from the input, owned only when it has escapes.
+struct Str<'a>(Cow<'a, str>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for Str<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct StrVisitor;
+        impl<'de> Visitor<'de> for StrVisitor {
+            type Value = Str<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Str<'de>, E> {
+                Ok(Str(Cow::Borrowed(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Str<'de>, E> {
+                Ok(Str(Cow::Owned(v.to_string())))
+            }
+        }
+        d.deserialize_str(StrVisitor)
+    }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Record {
-    #[serde(rename = "eventID")]
-    event_id: Option<String>,
-    event_time: Option<String>,
-    event_version: Option<String>,
-    event_source: Option<String>,
-    event_name: Option<String>,
-    aws_region: Option<String>,
-    #[serde(rename = "sourceIPAddress")]
-    source_ip_address: Option<String>,
-    user_agent: Option<String>,
-    error_code: Option<String>,
-    error_message: Option<String>,
-    #[serde(rename = "requestID")]
-    request_id: Option<String>,
-    #[serde(rename = "sharedEventID")]
-    shared_event_id: Option<String>,
+impl Str<'_> {
+    fn get(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Deserialize)]
+struct Root<'a> {
+    #[serde(rename = "Records", borrow)]
+    records: Option<Vec<Record<'a>>>,
+}
+
+/// One CloudTrail record, read in one pass over the input (see its `Deserialize`).
+#[derive(Default)]
+struct Record<'a> {
+    event_id: Option<Str<'a>>,
+    event_time: Option<Str<'a>>,
+    event_version: Option<Str<'a>>,
+    event_source: Option<Str<'a>>,
+    event_name: Option<Str<'a>>,
+    aws_region: Option<Str<'a>>,
+    source_ip_address: Option<Str<'a>>,
+    user_agent: Option<Str<'a>>,
+    error_code: Option<Str<'a>>,
+    error_message: Option<Str<'a>>,
+    request_id: Option<Str<'a>>,
+    shared_event_id: Option<Str<'a>>,
     read_only: Option<bool>,
     management_event: Option<bool>,
-    event_type: Option<String>,
-    event_category: Option<String>,
-    recipient_account_id: Option<String>,
-    user_identity: Option<UserIdentity>,
-    resources: Option<Vec<Resource>>,
-    tls_details: Option<TlsDetails>,
+    event_type: Option<Str<'a>>,
+    event_category: Option<Str<'a>>,
+    recipient_account_id: Option<Str<'a>>,
+    user_identity: Option<UserIdentity<'a>>,
+    resources: Option<Vec<Resource<'a>>>,
+    tls_details: Option<TlsDetails<'a>>,
     // Kept as the original bytes: no re-serialization, no reordering.
-    request_parameters: Option<Box<RawValue>>,
-    response_elements: Option<Box<RawValue>>,
-    additional_event_data: Option<Box<RawValue>>,
+    request_parameters: Option<&'a RawValue>,
+    response_elements: Option<&'a RawValue>,
+    additional_event_data: Option<&'a RawValue>,
+    /// Keys without a column, for `_floe_extra`.
+    extra: Vec<(Str<'a>, &'a RawValue)>,
+}
+
+/// By hand, not derived: `#[serde(flatten)]` for the unknown keys buffers the values, which breaks
+/// `RawValue`. A repeated key keeps its last value.
+impl<'de: 'a, 'a> Deserialize<'de> for Record<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = Record<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a CloudTrail record")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Record<'de>, A::Error> {
+                let mut r = Record::default();
+                while let Some(key) = map.next_key::<Str<'de>>()? {
+                    match key.get() {
+                        "eventID" => r.event_id = map.next_value()?,
+                        "eventTime" => r.event_time = map.next_value()?,
+                        "eventVersion" => r.event_version = map.next_value()?,
+                        "eventSource" => r.event_source = map.next_value()?,
+                        "eventName" => r.event_name = map.next_value()?,
+                        "awsRegion" => r.aws_region = map.next_value()?,
+                        "sourceIPAddress" => r.source_ip_address = map.next_value()?,
+                        "userAgent" => r.user_agent = map.next_value()?,
+                        "userIdentity" => r.user_identity = map.next_value()?,
+                        "errorCode" => r.error_code = map.next_value()?,
+                        "errorMessage" => r.error_message = map.next_value()?,
+                        "requestParameters" => r.request_parameters = map.next_value()?,
+                        "responseElements" => r.response_elements = map.next_value()?,
+                        "additionalEventData" => r.additional_event_data = map.next_value()?,
+                        "requestID" => r.request_id = map.next_value()?,
+                        "sharedEventID" => r.shared_event_id = map.next_value()?,
+                        "readOnly" => r.read_only = map.next_value()?,
+                        "managementEvent" => r.management_event = map.next_value()?,
+                        "eventType" => r.event_type = map.next_value()?,
+                        "eventCategory" => r.event_category = map.next_value()?,
+                        "recipientAccountId" => r.recipient_account_id = map.next_value()?,
+                        "resources" => r.resources = map.next_value()?,
+                        "tlsDetails" => r.tls_details = map.next_value()?,
+                        _ => r.extra.push((key, map.next_value()?)),
+                    }
+                }
+                Ok(r)
+            }
+        }
+        d.deserialize_map(RecordVisitor)
+    }
+}
+
+fn text<'a>(v: &'a Option<Str>) -> Option<&'a str> {
+    v.as_ref().map(Str::get)
 }
 
 /// Raw JSON object as stored text. JSON `null` and absent both give NULL.
@@ -73,54 +162,23 @@ fn raw_text(v: Option<&RawValue>) -> Option<&str> {
     v.map(RawValue::get).filter(|s| *s != "null")
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Resource {
+struct Resource<'a> {
+    #[serde(borrow)]
     #[serde(rename = "ARN")]
-    arn: Option<String>,
-    account_id: Option<String>,
+    arn: Option<Str<'a>>,
+    account_id: Option<Str<'a>>,
     #[serde(rename = "type")]
-    kind: Option<String>,
+    kind: Option<Str<'a>>,
 }
 
-/// Keys of the CloudTrail record that have a column. Anything else is `_floe_extra`.
-const KNOWN_KEYS: &[&str] = &[
-    "eventID",
-    "eventTime",
-    "eventVersion",
-    "eventSource",
-    "eventName",
-    "awsRegion",
-    "sourceIPAddress",
-    "userAgent",
-    "userIdentity",
-    "errorCode",
-    "errorMessage",
-    "requestParameters",
-    "responseElements",
-    "additionalEventData",
-    "requestID",
-    "sharedEventID",
-    "readOnly",
-    "managementEvent",
-    "eventType",
-    "eventCategory",
-    "recipientAccountId",
-    "resources",
-    "tlsDetails",
-];
-
-/// ponytail: each record is parsed three times (typed, raw map, extras). Fine at CloudTrail sizes; merge into one pass if profiling says so.
-/// Top-level unknown keys as a JSON object string (sorted keys, original bytes).
-/// None when there are none. Plain map, not `#[serde(flatten)]`: flatten buffers
-/// through `Content`, which breaks `RawValue`.
-fn floe_extra(raw: &str) -> Result<Option<String>, CoreError> {
-    let all: BTreeMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
+/// The keys without a column as a JSON object string (sorted keys, original bytes).
+/// None when there are none.
+fn floe_extra(extra: &[(Str, &RawValue)]) -> Result<Option<String>, CoreError> {
+    let all: BTreeMap<&str, &RawValue> = extra.iter().map(|(k, v)| (k.get(), *v)).collect();
     let mut out = String::new();
-    for (k, v) in all
-        .iter()
-        .filter(|(k, _)| !KNOWN_KEYS.contains(&k.as_str()))
-    {
+    for (k, v) in all {
         if !out.is_empty() {
             out.push(',');
         }
@@ -131,52 +189,57 @@ fn floe_extra(raw: &str) -> Result<Option<String>, CoreError> {
     Ok((!out.is_empty()).then(|| format!("{{{out}}}")))
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TlsDetails {
-    tls_version: Option<String>,
-    cipher_suite: Option<String>,
-    client_provided_host_header: Option<String>,
+struct TlsDetails<'a> {
+    #[serde(borrow)]
+    tls_version: Option<Str<'a>>,
+    cipher_suite: Option<Str<'a>>,
+    client_provided_host_header: Option<Str<'a>>,
 }
 
 /// Known keys only: unknown keys inside userIdentity are dropped (MVP limitation).
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UserIdentity {
+struct UserIdentity<'a> {
+    #[serde(borrow)]
     #[serde(rename = "type")]
-    kind: Option<String>,
-    principal_id: Option<String>,
-    arn: Option<String>,
-    account_id: Option<String>,
-    access_key_id: Option<String>,
-    user_name: Option<String>,
-    invoked_by: Option<String>,
-    session_context: Option<SessionContext>,
+    kind: Option<Str<'a>>,
+    principal_id: Option<Str<'a>>,
+    arn: Option<Str<'a>>,
+    account_id: Option<Str<'a>>,
+    access_key_id: Option<Str<'a>>,
+    user_name: Option<Str<'a>>,
+    invoked_by: Option<Str<'a>>,
+    session_context: Option<SessionContext<'a>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionContext {
-    attributes: Option<Attributes>,
-    session_issuer: Option<Issuer>,
+struct SessionContext<'a> {
+    #[serde(borrow)]
+    attributes: Option<Attributes<'a>>,
+    session_issuer: Option<Issuer<'a>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Attributes {
-    mfa_authenticated: Option<String>,
-    creation_date: Option<String>,
+struct Attributes<'a> {
+    #[serde(borrow)]
+    mfa_authenticated: Option<Str<'a>>,
+    creation_date: Option<Str<'a>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Issuer {
+struct Issuer<'a> {
+    #[serde(borrow)]
     #[serde(rename = "type")]
-    kind: Option<String>,
-    principal_id: Option<String>,
-    arn: Option<String>,
-    account_id: Option<String>,
-    user_name: Option<String>,
+    kind: Option<Str<'a>>,
+    principal_id: Option<Str<'a>>,
+    arn: Option<Str<'a>>,
+    account_id: Option<Str<'a>>,
+    user_name: Option<Str<'a>>,
 }
 
 /// eventTime is ISO 8601 with a `Z` (or offset); stored as UTC micros.
@@ -186,12 +249,18 @@ fn parse_event_time(s: &str) -> Result<i64, CoreError> {
         .map_err(|e| CoreError::InvalidRecord(format!("eventTime {s:?}: {e}")))
 }
 
-fn utf8(recs: &[Record], get: impl Fn(&Record) -> Option<&String>) -> ArrayRef {
-    let v: Vec<Option<&str>> = recs.iter().map(|r| get(r).map(String::as_str)).collect();
+fn utf8<'a>(
+    recs: &'a [Record<'a>],
+    get: impl Fn(&'a Record<'a>) -> &'a Option<Str<'a>>,
+) -> ArrayRef {
+    let v: Vec<Option<&str>> = recs.iter().map(|r| text(get(r))).collect();
     Arc::new(StringArray::from(v))
 }
 
-fn raw_utf8(recs: &[Record], get: impl Fn(&Record) -> Option<&RawValue>) -> ArrayRef {
+fn raw_utf8<'a>(
+    recs: &[Record<'a>],
+    get: impl Fn(&Record<'a>) -> Option<&'a RawValue>,
+) -> ArrayRef {
     let v: Vec<Option<&str>> = recs.iter().map(|r| raw_text(get(r))).collect();
     Arc::new(StringArray::from(v))
 }
@@ -244,7 +313,7 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
     let creation: Vec<Option<i64>> = at
         .iter()
         .map(|a| {
-            a.and_then(|a| a.creation_date.as_deref())
+            a.and_then(|a| text(&a.creation_date))
                 .map(parse_event_time)
                 .transpose()
         })
@@ -254,7 +323,7 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
     let attrs = struct_arr(
         child(scf, "attributes"),
         vec![
-            opt_utf8(&at, |a| a.mfa_authenticated.as_deref()),
+            opt_utf8(&at, |a| text(&a.mfa_authenticated)),
             Arc::new(TimestampMicrosecondArray::from(creation)),
         ],
         at.iter().map(Option::is_some).collect(),
@@ -262,11 +331,11 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
     let issuer = struct_arr(
         child(scf, "session_issuer"),
         vec![
-            opt_utf8(&is, |i| i.kind.as_deref()),
-            opt_utf8(&is, |i| i.principal_id.as_deref()),
-            opt_utf8(&is, |i| i.arn.as_deref()),
-            opt_utf8(&is, |i| i.account_id.as_deref()),
-            opt_utf8(&is, |i| i.user_name.as_deref()),
+            opt_utf8(&is, |i| text(&i.kind)),
+            opt_utf8(&is, |i| text(&i.principal_id)),
+            opt_utf8(&is, |i| text(&i.arn)),
+            opt_utf8(&is, |i| text(&i.account_id)),
+            opt_utf8(&is, |i| text(&i.user_name)),
         ],
         is.iter().map(Option::is_some).collect(),
     );
@@ -279,13 +348,13 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
     Ok(struct_arr(
         uif,
         vec![
-            opt_utf8(&ui, |u| u.kind.as_deref()),
-            opt_utf8(&ui, |u| u.principal_id.as_deref()),
-            opt_utf8(&ui, |u| u.arn.as_deref()),
-            opt_utf8(&ui, |u| u.account_id.as_deref()),
-            opt_utf8(&ui, |u| u.access_key_id.as_deref()),
-            opt_utf8(&ui, |u| u.user_name.as_deref()),
-            opt_utf8(&ui, |u| u.invoked_by.as_deref()),
+            opt_utf8(&ui, |u| text(&u.kind)),
+            opt_utf8(&ui, |u| text(&u.principal_id)),
+            opt_utf8(&ui, |u| text(&u.arn)),
+            opt_utf8(&ui, |u| text(&u.account_id)),
+            opt_utf8(&ui, |u| text(&u.access_key_id)),
+            opt_utf8(&ui, |u| text(&u.user_name)),
+            opt_utf8(&ui, |u| text(&u.invoked_by)),
             session_context,
         ],
         ui.iter().map(Option::is_some).collect(),
@@ -307,9 +376,9 @@ fn resources_array(recs: &[Record], dt: &DataType) -> ArrayRef {
     let values = struct_arr(
         fields_of(elem.data_type()),
         vec![
-            opt_utf8(&flat, |r| r.arn.as_deref()),
-            opt_utf8(&flat, |r| r.account_id.as_deref()),
-            opt_utf8(&flat, |r| r.kind.as_deref()),
+            opt_utf8(&flat, |r| text(&r.arn)),
+            opt_utf8(&flat, |r| text(&r.account_id)),
+            opt_utf8(&flat, |r| text(&r.kind)),
         ],
         vec![true; flat.len()],
     );
@@ -323,18 +392,32 @@ fn resources_array(recs: &[Record], dt: &DataType) -> ArrayRef {
     ))
 }
 
-/// One row per element of `Records`, in order. Columns not parsed yet are NULL.
-pub fn parse_cloudtrail(json: &[u8], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
-    let root: Root = serde_json::from_slice(json)?;
-    let raws = root.records.ok_or(CoreError::MissingRecords)?;
-    let refs: Vec<&RawValue> = raws.iter().map(|r| &**r).collect();
-    build(&refs, ctx)
+/// A record with its validated `eventTime` in UTC micros.
+type Timed<'a> = (i64, Record<'a>);
+
+fn records(json: &[u8]) -> Result<impl Iterator<Item = Result<Timed<'_>, CoreError>>, CoreError> {
+    // Checking the whole text once is faster than string by string. Bytes that are not UTF-8 go
+    // through `from_slice`, which reports where.
+    let root: Root = match std::str::from_utf8(json) {
+        Ok(text) => serde_json::from_str(text)?,
+        Err(_) => serde_json::from_slice(json)?,
+    };
+    let records = root.records.ok_or(CoreError::MissingRecords)?;
+    Ok(records.into_iter().map(|r| {
+        let missing = |name| CoreError::InvalidRecord(format!("{name} missing"));
+        let time = text(&r.event_time).ok_or_else(|| missing("eventTime"))?;
+        let time = parse_event_time(time)?;
+        if r.event_id.is_none() {
+            return Err(missing("eventID"));
+        }
+        Ok((time, r))
+    }))
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EventTimeOnly {
-    event_time: Option<String>,
+/// One row per element of `Records`, in order.
+pub fn parse_cloudtrail(json: &[u8], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
+    let (times, recs) = records(json)?.collect::<Result<(Vec<_>, Vec<_>), _>>()?;
+    build(times, &recs, ctx)
 }
 
 /// Days since 1970-01-01 (UTC) of a micros timestamp: the Iceberg `day` transform.
@@ -356,77 +439,56 @@ pub fn parse_cloudtrail_by_day(
     json: &[u8],
     ctx: &RowContext,
 ) -> Result<Vec<(i32, RecordBatch)>, CoreError> {
-    let root: Root = serde_json::from_slice(json)?;
-    let raws = root.records.ok_or(CoreError::MissingRecords)?;
-    let mut by_day: BTreeMap<i32, Vec<&RawValue>> = BTreeMap::new();
-    for raw in &raws {
-        let t: EventTimeOnly = serde_json::from_str(raw.get())?;
-        let s = t
-            .event_time
-            .ok_or_else(|| CoreError::InvalidRecord("eventTime missing".into()))?;
-        by_day
-            .entry(event_day(parse_event_time(&s)?))
-            .or_default()
-            .push(&**raw);
+    let mut by_day: BTreeMap<i32, (Vec<i64>, Vec<Record>)> = BTreeMap::new();
+    for timed in records(json)? {
+        let (time, record) = timed?;
+        let day = by_day.entry(event_day(time)).or_default();
+        day.0.push(time);
+        day.1.push(record);
     }
     by_day
         .into_iter()
-        .map(|(day, group)| Ok((day, build(&group, ctx)?)))
+        .map(|(day, (times, recs))| Ok((day, build(times, &recs, ctx)?)))
         .collect()
 }
 
-fn build(raws: &[&RawValue], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
-    let recs: Vec<Record> = raws
-        .iter()
-        .map(|raw| serde_json::from_str(raw.get()))
-        .collect::<Result<_, _>>()?;
-    let extras: Vec<Option<String>> = raws
-        .iter()
-        .map(|raw| floe_extra(raw.get()))
-        .collect::<Result<_, _>>()?;
+fn build(times: Vec<i64>, recs: &[Record], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
     let n = recs.len();
-
-    let mut event_times = Vec::with_capacity(n);
-    for r in &recs {
-        if r.event_id.is_none() {
-            return Err(CoreError::InvalidRecord("eventID missing".into()));
-        }
-        let raw = r
-            .event_time
-            .as_deref()
-            .ok_or_else(|| CoreError::InvalidRecord("eventTime missing".into()))?;
-        event_times.push(parse_event_time(raw)?);
-    }
+    let event_times: ArrayRef = Arc::new(TimestampMicrosecondArray::from(times));
+    let extras: Vec<Option<String>> = recs
+        .iter()
+        .map(|r| floe_extra(&r.extra))
+        .collect::<Result<_, _>>()?;
 
     let schema = cloudtrail_schema();
     let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
     for f in schema.fields() {
         let col: ArrayRef = match f.name().as_str() {
-            "event_id" => utf8(&recs, |r| r.event_id.as_ref()),
-            "event_time" => Arc::new(TimestampMicrosecondArray::from(event_times.clone())),
-            "event_version" => utf8(&recs, |r| r.event_version.as_ref()),
-            "event_source" => utf8(&recs, |r| r.event_source.as_ref()),
-            "event_name" => utf8(&recs, |r| r.event_name.as_ref()),
-            "aws_region" => utf8(&recs, |r| r.aws_region.as_ref()),
-            "source_ip_address" => utf8(&recs, |r| r.source_ip_address.as_ref()),
-            "user_agent" => utf8(&recs, |r| r.user_agent.as_ref()),
-            "error_code" => utf8(&recs, |r| r.error_code.as_ref()),
-            "error_message" => utf8(&recs, |r| r.error_message.as_ref()),
-            "request_id" => utf8(&recs, |r| r.request_id.as_ref()),
-            "shared_event_id" => utf8(&recs, |r| r.shared_event_id.as_ref()),
-            "read_only" => boolean(&recs, |r| r.read_only),
-            "management_event" => boolean(&recs, |r| r.management_event),
-            "request_parameters" => raw_utf8(&recs, |r| r.request_parameters.as_deref()),
-            "response_elements" => raw_utf8(&recs, |r| r.response_elements.as_deref()),
-            "additional_event_data" => raw_utf8(&recs, |r| r.additional_event_data.as_deref()),
-            "event_type" => utf8(&recs, |r| r.event_type.as_ref()),
-            "event_category" => utf8(&recs, |r| r.event_category.as_ref()),
-            "recipient_account_id" => utf8(&recs, |r| r.recipient_account_id.as_ref()),
+            "event_id" => utf8(recs, |r| &r.event_id),
+            "event_time" => event_times.clone(),
+            "event_version" => utf8(recs, |r| &r.event_version),
+            "event_source" => utf8(recs, |r| &r.event_source),
+            "event_name" => utf8(recs, |r| &r.event_name),
+            "aws_region" => utf8(recs, |r| &r.aws_region),
+            "source_ip_address" => utf8(recs, |r| &r.source_ip_address),
+            "user_agent" => utf8(recs, |r| &r.user_agent),
+            "error_code" => utf8(recs, |r| &r.error_code),
+            "error_message" => utf8(recs, |r| &r.error_message),
+            "request_id" => utf8(recs, |r| &r.request_id),
+            "shared_event_id" => utf8(recs, |r| &r.shared_event_id),
+            "read_only" => boolean(recs, |r| r.read_only),
+            "management_event" => boolean(recs, |r| r.management_event),
+            "request_parameters" => raw_utf8(recs, |r| r.request_parameters),
+            "response_elements" => raw_utf8(recs, |r| r.response_elements),
+            "additional_event_data" => raw_utf8(recs, |r| r.additional_event_data),
+            "event_type" => utf8(recs, |r| &r.event_type),
+            "event_category" => utf8(recs, |r| &r.event_category),
+            "recipient_account_id" => utf8(recs, |r| &r.recipient_account_id),
             "_floe_source_key" => Arc::new(StringArray::from(vec![ctx.source_key.as_str(); n])),
             "_floe_ingested_at" => {
                 Arc::new(TimestampMicrosecondArray::from(vec![ctx.ingested_at_us; n]))
             }
-            "user_identity" => user_identity_array(&recs, f.data_type())?,
+            "user_identity" => user_identity_array(recs, f.data_type())?,
             "_floe_extra" => Arc::new(StringArray::from(
                 extras
                     .iter()
@@ -439,14 +501,14 @@ fn build(raws: &[&RawValue], ctx: &RowContext) -> Result<RecordBatch, CoreError>
                 struct_arr(
                     fields_of(f.data_type()),
                     vec![
-                        opt_utf8(&items, |t| t.tls_version.as_deref()),
-                        opt_utf8(&items, |t| t.cipher_suite.as_deref()),
-                        opt_utf8(&items, |t| t.client_provided_host_header.as_deref()),
+                        opt_utf8(&items, |t| text(&t.tls_version)),
+                        opt_utf8(&items, |t| text(&t.cipher_suite)),
+                        opt_utf8(&items, |t| text(&t.client_provided_host_header)),
                     ],
                     items.iter().map(Option::is_some).collect(),
                 )
             }
-            "resources" => resources_array(&recs, f.data_type()),
+            "resources" => resources_array(recs, f.data_type()),
 
             _ => new_null_array(f.data_type(), n),
         };
