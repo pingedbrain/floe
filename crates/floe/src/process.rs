@@ -1,13 +1,16 @@
 //! One S3 object = one claim and its Parquet files. The handler commits a whole SQS batch in
 //! one `fast_append`, then completes each object; `process_object` does one object alone.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::config::{Credentials, Region};
 
-use floe_cloudtrail::{RowContext, gunzip, parse_cloudtrail, parse_cloudtrail_by_day};
+use floe_cloudtrail::{
+    RowContext, gunzip, parse_cloudtrail, parse_cloudtrail_by_day, unzipped_size,
+};
+use tokio::sync::Semaphore;
 
 use crate::ledger::{Claim, Ledger, LedgerError};
 use iceberg::spec::DataFile;
@@ -67,6 +70,9 @@ pub struct Deps {
     pub sink: Sink,
     /// `FLOE_CUSTOM_METRICS`: print counters as EMF lines.
     pub custom_metrics: bool,
+    /// Memory to unzip and parse objects, as KB of JSON (`memory_permits`).
+    memory: Semaphore,
+    memory_permits: u32,
     /// Test-only fault injection, compiled only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub fail_before_commit: bool,
@@ -78,7 +84,10 @@ impl Deps {
     pub async fn new(cfg: Config, ledger: Arc<dyn Ledger>) -> Result<Self, ProcessError> {
         let s3 = s3_client(cfg.s3_endpoint.as_deref()).await;
         let sink = Sink::from_config(&cfg).await?;
+        let memory_permits = memory_permits(cfg.memory_mb);
         Ok(Self {
+            memory: Semaphore::new(memory_permits as usize),
+            memory_permits,
             s3,
             ledger,
             sink,
@@ -107,6 +116,13 @@ impl Deps {
     pub fn fault_after_commit(&self) -> bool {
         false
     }
+}
+
+/// KB of JSON that fit in memory at once, for a function of `memory_mb`. Parsing and writing an object
+/// takes up to 3 times its JSON (measured with `examples/object_cost.rs`); 160 MB stay for the
+/// process, the table metadata and the objects still compressed.
+fn memory_permits(memory_mb: u32) -> u32 {
+    memory_mb.saturating_sub(160).max(96) * 1024 / 3
 }
 
 /// Default AWS chain. With `FLOE_S3_ENDPOINT` (local RustFS): endpoint, path-style, dev creds.
@@ -143,8 +159,9 @@ pub enum Prepared {
         pk: String,
         files: Vec<DataFile>,
         rows: usize,
-        /// An earlier attempt claimed this object, so it may have committed these files already.
-        resumed: bool,
+        /// When an earlier attempt claimed this object (ms), if one did: it may have committed
+        /// these files already.
+        resumed: Option<i64>,
     },
 }
 
@@ -164,7 +181,10 @@ pub async fn prepare_object(
     let pk = ledger_pk(bucket, key, etag);
     let path = format!("data/{}", parquet_name(bucket, key, etag));
     let claim = deps.ledger.claim(&pk, now_us(), &path).await?;
-    let resumed = matches!(claim, Claim::Resume { .. });
+    let resumed = match claim {
+        Claim::Resume { ingested_at_us, .. } => Some(ingested_at_us / 1000),
+        _ => None,
+    };
     let (ingested_at_us, parquet_path) = match claim {
         Claim::AlreadyCompleted => {
             return Ok(Prepared::Done(Outcome::Duplicate(
@@ -203,6 +223,10 @@ pub async fn prepare_object(
         .map_err(|e| ProcessError::S3(e.to_string()))?
         .into_bytes();
 
+    // An object over the whole budget waits until it is alone, and is tried anyway.
+    let kb = (unzipped_size(&body) / 1024).max(1) as u32;
+    let permits = deps.memory.acquire_many(kb.min(deps.memory_permits));
+    let _permit = permits.await.expect("the semaphore is never closed");
     let json = gunzip(&body)?;
     let ctx = RowContext {
         source_key: key.to_string(),
@@ -264,10 +288,9 @@ pub async fn process_object(
             resumed,
         } => (pk, files, rows, resumed),
     };
-    let resumed: HashSet<String> = files
+    let resumed: HashMap<String, i64> = files
         .iter()
-        .filter(|_| resumed)
-        .map(|f| f.file_path().to_string())
+        .filter_map(|f| Some((f.file_path().to_string(), resumed?)))
         .collect();
     if deps.fault_before_commit() {
         return Err(ProcessError::Injected("before commit"));
@@ -281,4 +304,17 @@ pub async fn process_object(
         CommitOutcome::Committed => Outcome::Ingested { rows },
         CommitOutcome::AlreadyReferenced => Outcome::Duplicate(DupReason::AlreadyReferenced),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_budget_grows_with_the_function_and_is_never_empty() {
+        assert_eq!(memory_permits(512), 352 * 1024 / 3);
+        assert_eq!(memory_permits(1769), 1609 * 1024 / 3);
+        assert_eq!(memory_permits(128), 32 * 1024);
+        assert_eq!(memory_permits(0), 32 * 1024);
+    }
 }

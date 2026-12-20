@@ -5,12 +5,16 @@ use serde::Deserialize;
 
 use crate::key::{KeyClass, classify, decode_key};
 use crate::metrics;
-use std::collections::HashSet;
-use std::time::Instant;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use crate::parquet_name;
+use futures::stream::{self, StreamExt};
+use iceberg::table::Table;
+
 use crate::process::{Deps, DupReason, Outcome, Prepared, complete_known, prepare_object};
 use crate::sink::{BatchCommit, SinkError, referenced_names};
+use crate::{ledger_pk, parquet_name};
 
 #[derive(Debug, Deserialize)]
 pub struct S3Record {
@@ -168,53 +172,58 @@ pub async fn handle_counted(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, 
     (response, counts)
 }
 
+/// Objects of a batch in flight at the same time. Most of the time of a small object is waiting for
+/// S3 and DynamoDB. How many are unzipped at once is limited by memory instead (`Deps::memory`).
+const IN_FLIGHT: usize = 16;
+/// A commit that starts this soon after the batch loaded the table goes against that same version.
+/// Anyone who committed in between makes it conflict, and the retry loads the table.
+const FRESH: Duration = Duration::from_secs(2);
+
+/// An object of the batch and the messages that name it: usually one, two for a duplicate delivery.
+struct Job {
+    object: ObjectRef,
+    messages: Vec<usize>,
+}
+
 /// An object written by this batch, waiting for the batch commit.
 struct Pending {
-    message: usize,
+    messages: Vec<usize>,
     pk: String,
     files: Vec<String>,
+}
+
+/// Claims, reads and writes one object, or completes it when reconcile's table check found it.
+async fn prepare(
+    deps: &Deps,
+    table: &Table,
+    known: &Result<HashSet<String>, SinkError>,
+    object: &ObjectRef,
+) -> Result<Prepared, String> {
+    let ObjectRef {
+        bucket,
+        key,
+        etag,
+        check_table,
+    } = object;
+    if *check_table {
+        let known = known.as_ref().map_err(|e| format!("table check: {e}"))?;
+        if known.contains(&parquet_name(bucket, key, etag)) {
+            let done = complete_known(deps, bucket, key, etag).await;
+            let reason = done.map_err(|e| e.to_string())?;
+            return Ok(Prepared::Done(Outcome::Duplicate(reason)));
+        }
+    }
+    let out = prepare_object(deps, table, bucket, key, etag).await;
+    out.map_err(|e| e.to_string())
 }
 
 async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Option<CommitStats>) {
     let mut counts = Vec::new();
     let mut failed = vec![false; event.records.len()];
-    let mut pending: Vec<Pending> = Vec::new();
-    let mut files = Vec::new();
-    let mut resumed_files = HashSet::new();
-    // Loaded once per batch, before its first ledger claim: the duplicate check depends on that
-    // order. Lazily, so a batch of skips never loads the table.
-    let mut base = None;
-
-    let plans: Vec<_> = event
-        .records
-        .iter()
-        .map(|m| plan(m.body.as_deref().unwrap_or_default()))
-        .collect();
-    // Objects that ask for it are looked up in the whole table, in one pass for the batch. This is
-    // also before the first claim and against `base`, so the commit only has to look at what was
-    // committed since, as for any new object.
-    let names: HashSet<String> = plans
-        .iter()
-        .filter_map(|p| match p {
-            Ok(Plan::Objects(objects)) => Some(objects),
-            _ => None,
-        })
-        .flatten()
-        .filter(|o| o.check_table)
-        .map(|o| parquet_name(&o.bucket, &o.key, &o.etag))
-        .collect();
-    let known = if names.is_empty() {
-        Ok(HashSet::new())
-    } else {
-        match deps.sink.load().await {
-            Ok(t) => referenced_names(base.insert(t), &names).await,
-            Err(e) => Err(e),
-        }
-    };
-
-    // All records are attempted, even after one fails. A message fails if any record did.
-    for (i, plan) in plans.into_iter().enumerate() {
-        let objects = match plan {
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, message) in event.records.iter().enumerate() {
+        let objects = match plan(message.body.as_deref().unwrap_or_default()) {
             Ok(Plan::Ack) => continue,
             Ok(Plan::Objects(objects)) => objects,
             Err(e) => {
@@ -224,92 +233,49 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
             }
         };
         for object in objects {
-            let key = &object.key;
-            if let Some(reason) = skip_reason(classify(key)) {
+            if let Some(reason) = skip_reason(classify(&object.key)) {
                 counts.push(Count {
                     name: "SkippedObjects",
                     reason,
                 });
                 continue;
             }
-            if object.check_table {
-                let name = parquet_name(&object.bucket, key, &object.etag);
-                let done = match &known {
-                    Ok(known) if !known.contains(&name) => None,
-                    Ok(_) => Some(
-                        complete_known(deps, &object.bucket, key, &object.etag)
-                            .await
-                            .map_err(|e| e.to_string()),
-                    ),
-                    Err(e) => Some(Err(format!("table check: {e}"))),
-                };
-                match done {
-                    None => {}
-                    Some(Ok(reason)) => {
-                        counts.push(Count {
-                            name: "DuplicateObjects",
-                            reason: reason.as_str(),
-                        });
-                        continue;
-                    }
-                    Some(Err(e)) => {
-                        eprintln!("failed {key}: {e}");
-                        failed[i] = true;
-                        continue;
-                    }
+            // The same object twice in a batch is one job: two would write the same file at once.
+            match seen.entry(ledger_pk(&object.bucket, &object.key, &object.etag)) {
+                Entry::Occupied(at) => {
+                    let job = &mut jobs[*at.get()];
+                    job.object.check_table |= object.check_table;
+                    job.messages.push(i);
                 }
-            }
-            let table = match &base {
-                Some(t) => t,
-                None => match deps.sink.load().await {
-                    Ok(t) => &*base.insert(t),
-                    Err(e) => {
-                        eprintln!("failed {key}: {e}");
-                        failed[i] = true;
-                        continue;
-                    }
-                },
-            };
-            match prepare_object(deps, table, &object.bucket, key, &object.etag).await {
-                Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
-                    name: "DuplicateObjects",
-                    reason: reason.as_str(),
-                }),
-                Ok(Prepared::Done(Outcome::Ingested { .. })) => {}
-                Ok(Prepared::Written {
-                    pk,
-                    files: f,
-                    resumed,
-                    ..
-                }) => {
-                    let paths: Vec<String> = f.iter().map(|d| d.file_path().into()).collect();
-                    // The same object twice in this batch resumes its own new claim, which is not
-                    // an earlier attempt: nothing of it was committed before `base`.
-                    if resumed && !pending.iter().any(|p| p.pk == pk) {
-                        resumed_files.extend(paths.iter().cloned());
-                    }
-                    pending.push(Pending {
-                        message: i,
-                        pk,
-                        files: paths,
+                Entry::Vacant(at) => {
+                    at.insert(jobs.len());
+                    jobs.push(Job {
+                        object,
+                        messages: vec![i],
                     });
-                    files.extend(f);
-                }
-                Err(e) => {
-                    eprintln!("failed {key}: {e}");
-                    failed[i] = true;
                 }
             }
         }
     }
 
-    let stats = match &base {
-        Some(base) if !pending.is_empty() => {
-            let commit = deps.sink.commit_batch(base, files, &resumed_files);
-            Some(commit_pending(deps, commit, &pending, &mut failed, &mut counts).await)
+    let mut stats = None;
+    // A batch of skips never loads the table.
+    if !jobs.is_empty() {
+        // Loaded once per batch, before its first ledger claim: the duplicate check depends on that
+        // order.
+        let loaded = Instant::now();
+        match deps.sink.load().await {
+            Ok(base) => {
+                stats = ingest(deps, &base, loaded, jobs, &mut failed, &mut counts).await;
+            }
+            Err(e) => {
+                eprintln!("table load failed: {e}");
+                for i in jobs.into_iter().flat_map(|j| j.messages) {
+                    failed[i] = true;
+                }
+            }
         }
-        _ => None,
-    };
+    }
 
     let mut response = SqsBatchResponse::default();
     for (message, bad) in event.records.into_iter().zip(failed) {
@@ -318,6 +284,80 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
         }
     }
     (response, counts, stats)
+}
+
+/// Prepares every object and commits the written ones together. All objects are attempted, even
+/// after one fails. A message fails if any of its objects did.
+async fn ingest(
+    deps: &Deps,
+    base: &Table,
+    loaded: Instant,
+    jobs: Vec<Job>,
+    failed: &mut [bool],
+    counts: &mut Vec<Count>,
+) -> Option<CommitStats> {
+    // Objects that ask for it are looked up in the whole table, in one pass for the batch. This is
+    // also before the first claim and against `base`, so the commit only has to look at what was
+    // committed since, as for any new object.
+    let names: HashSet<String> = jobs
+        .iter()
+        .map(|j| &j.object)
+        .filter(|o| o.check_table)
+        .map(|o| parquet_name(&o.bucket, &o.key, &o.etag))
+        .collect();
+    let known = if names.is_empty() {
+        Ok(HashSet::new())
+    } else {
+        referenced_names(base, &names).await
+    };
+
+    let work: Vec<_> = jobs
+        .iter()
+        .map(|job| prepare(deps, base, &known, &job.object))
+        .collect();
+    let done: Vec<_> = stream::iter(work).buffered(IN_FLIGHT).collect().await;
+
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut files = Vec::new();
+    let mut resumed_files = HashMap::new();
+    for (job, result) in jobs.into_iter().zip(done) {
+        match result {
+            Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
+                name: "DuplicateObjects",
+                reason: reason.as_str(),
+            }),
+            Ok(Prepared::Done(Outcome::Ingested { .. })) => {}
+            Ok(Prepared::Written {
+                pk,
+                files: f,
+                resumed,
+                ..
+            }) => {
+                let paths: Vec<String> = f.iter().map(|d| d.file_path().into()).collect();
+                if let Some(claimed_ms) = resumed {
+                    resumed_files.extend(paths.iter().map(|p| (p.clone(), claimed_ms)));
+                }
+                pending.push(Pending {
+                    messages: job.messages,
+                    pk,
+                    files: paths,
+                });
+                files.extend(f);
+            }
+            Err(e) => {
+                eprintln!("failed {}: {e}", job.object.key);
+                for i in job.messages {
+                    failed[i] = true;
+                }
+            }
+        }
+    }
+    if pending.is_empty() {
+        return None;
+    }
+    let fresh = loaded.elapsed() < FRESH;
+    let commit = deps.sink.commit_batch(base, fresh, files, &resumed_files);
+    Some(commit_pending(deps, commit, &pending, failed, counts).await)
 }
 
 /// One `fast_append` for every pending object, then `complete` each. A commit error fails
@@ -345,22 +385,31 @@ async fn commit_pending(
         Err(e) => {
             eprintln!("batch commit failed: {e}");
             stats.failed = true;
-            for p in pending {
-                failed[p.message] = true;
+            for &i in pending.iter().flat_map(|p| &p.messages) {
+                failed[i] = true;
             }
             return stats;
         }
     };
     stats.attempts = batch.attempts;
     stats.conflicts = batch.conflicts;
-    for p in pending {
-        if deps.fault_after_commit() {
-            failed[p.message] = true;
-            continue;
-        }
-        if let Err(e) = deps.ledger.complete(&p.pk).await {
-            eprintln!("ledger complete failed: {e}");
-            failed[p.message] = true;
+    let completes: Vec<_> = pending
+        .iter()
+        .map(|p| async {
+            if deps.fault_after_commit() {
+                return Err("injected fault: after commit".to_string());
+            }
+            let done = deps.ledger.complete(&p.pk).await;
+            done.map_err(|e| format!("ledger complete failed: {e}"))
+        })
+        .collect();
+    let completed: Vec<_> = stream::iter(completes).buffered(IN_FLIGHT).collect().await;
+    for (p, done) in pending.iter().zip(completed) {
+        if let Err(e) = done {
+            eprintln!("{e}");
+            for &i in &p.messages {
+                failed[i] = true;
+            }
             continue;
         }
         if p.files.iter().all(|f| batch.already_referenced.contains(f)) {

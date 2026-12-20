@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_array::RecordBatch;
 use floe_cloudtrail::{RowContext, parse_cloudtrail};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -76,7 +76,7 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
     assert_eq!(files.len(), 1, "one object must produce one data file");
     let first_bytes = read_file(&sink, files[0].file_path()).await;
     let committed = files.clone();
-    let new = HashSet::new();
+    let new = HashMap::new();
     assert_eq!(
         sink.commit(&base, files, &new).await.unwrap(),
         CommitOutcome::Committed
@@ -987,7 +987,6 @@ async fn create_unpartitioned_table(namespace: &str, props: &[(&str, &str)]) {
     use iceberg::{Catalog, CatalogBuilder, NamespaceIdent, TableCreation};
     use iceberg_catalog_rest::{REST_CATALOG_PROP_URI, RestCatalogBuilder};
     use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
-    use std::collections::HashMap;
 
     let table_props: HashMap<String, String> = props
         .iter()
@@ -1096,6 +1095,49 @@ async fn batch_of_20_objects_is_one_snapshot() {
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=60 data_files=20");
 }
 
+/// A message that names a broken object fails, also when another message names the same object, and
+/// the objects prepared next to it do not.
+#[tokio::test]
+#[ignore]
+async fn a_broken_object_fails_every_message_that_names_it_and_no_other() {
+    let ns = unique_namespace();
+    let deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let mut messages = uploaded_messages(&deps, 40).await;
+    let key = cloudtrail_key();
+    let etag = put_object(&deps, &key, b"not gzip".to_vec()).await;
+    let body = s3_body(BUCKET, &key, &etag);
+    messages.insert(7, ("bad1".into(), body.clone()));
+    messages.push(("bad2".into(), body));
+    let out = handle(&deps, event_of(&messages)).await;
+    assert_eq!(failed_ids(&out), vec!["bad1", "bad2"]);
+    assert_eq!(table_state(&deps).await.0, 1, "one snapshot for the batch");
+    assert_eq!(total_records(&deps).await, Some("120".into()));
+}
+
+/// Objects over the whole memory budget still go through, one at a time, next to small ones.
+#[tokio::test]
+#[ignore]
+async fn objects_larger_than_the_memory_budget_are_ingested() {
+    let ns = unique_namespace();
+    let mut cfg = local_config(&ns);
+    cfg.memory_mb = 1; // The smallest budget: 32 MB of JSON.
+    let deps = Deps::new(cfg, Arc::new(MemoryLedger::default()))
+        .await
+        .unwrap();
+    let mut messages = uploaded_messages(&deps, 4).await;
+    let mut big: serde_json::Value = serde_json::from_slice(THREE).unwrap();
+    big["Records"][0]["requestParameters"] = serde_json::json!({ "padding": "x".repeat(36 << 20) });
+    for i in 0..2 {
+        big["Records"][0]["eventID"] = format!("big-{i}").into();
+        let key = cloudtrail_key();
+        let etag = put_object(&deps, &key, gzip(big.to_string().as_bytes())).await;
+        messages.insert(i, (format!("big{i}"), s3_body(BUCKET, &key, &etag)));
+    }
+    let out = handle(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(total_records(&deps).await, Some("18".into()));
+}
+
 /// Half the batch was committed but the ledger never completed (crash after commit). The
 /// redelivered full batch drops the already-referenced files and commits the rest: no dupes.
 #[tokio::test]
@@ -1158,14 +1200,14 @@ async fn prepared(
     deps: &Deps,
     key: &str,
     etag: &str,
-) -> (iceberg::table::Table, Vec<DataFile>, HashSet<String>) {
+) -> (iceberg::table::Table, Vec<DataFile>, HashMap<String, i64>) {
     let base = deps.sink.load().await.unwrap();
     let out = prepare_object(deps, &base, BUCKET, key, etag).await;
     let Ok(Prepared::Written { files, resumed, .. }) = out else {
         panic!("expected written files");
     };
     let paths = files.iter().map(|f| f.file_path().to_string());
-    let resumed_paths = paths.filter(|_| resumed).collect();
+    let resumed_paths = paths.filter_map(|p| Some((p, resumed?))).collect();
     (base, files, resumed_paths)
 }
 
@@ -1259,7 +1301,7 @@ async fn duplicate_committed_between_check_and_commit_is_caught() {
                 assert_eq!(out, Outcome::Ingested { rows: 3 });
             })
         }));
-        let out = deps.sink.commit_batch(&base, files, &resumed).await;
+        let out = deps.sink.commit_batch(&base, false, files, &resumed).await;
         let out = out.unwrap();
         assert_eq!((out.attempts, out.conflicts), (1, 1));
         assert_eq!(out.already_referenced.len(), 1);
@@ -1321,6 +1363,48 @@ async fn retry_after_crash_and_optimize_adds_no_duplicate() {
     assert_eq!(total_records(&deps).await, Some("6".into()));
 }
 
+/// The same with a second `OPTIMIZE` before the retry. It drops the removed entry from the current
+/// snapshot, so only the snapshots since the crashed attempt still show the commit.
+#[tokio::test]
+#[ignore]
+async fn retry_after_crash_and_two_optimizes_adds_no_duplicate() {
+    let ns = unique_namespace();
+    let mut deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let crashed = uploaded_messages(&deps, 1).await;
+    deps.fail_after_commit = true;
+    handle(&deps, event_of(&crashed)).await;
+    deps.fail_after_commit = false;
+    pyiceberg("external_rewrite.py", &ns);
+    pyiceberg("external_rewrite.py", &ns);
+    let later = uploaded_messages(&deps, 1).await;
+    assert!(failed_ids(&handle(&deps, event_of(&later)).await).is_empty());
+
+    let (out, counts) = handle_counted(&deps, event_of(&crashed)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(counts[0].reason, "already_referenced");
+    assert_eq!(total_records(&deps).await, Some("6".into()));
+}
+
+/// An object in the table and not in the ledger (lost ledger, or 0.1.0), after two `OPTIMIZE`: the
+/// retained snapshots still show it to reconcile's check.
+#[tokio::test]
+#[ignore]
+async fn reconciled_object_is_found_after_two_optimizes() {
+    let ns = unique_namespace();
+    let first = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let messages = uploaded_messages(&first, 1).await;
+    assert!(failed_ids(&handle(&first, event_of(&messages)).await).is_empty());
+    pyiceberg("external_rewrite.py", &ns);
+    pyiceberg("external_rewrite.py", &ns);
+
+    let lost = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let body = marked(&messages[0].1);
+    let (out, counts) = handle_counted(&lost, sqs_event(&[("m", body)])).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(counts[0].reason, "already_referenced");
+    assert_eq!(total_records(&lost).await, Some("3".into()));
+}
+
 /// The table is replaced between the batch's first load and its commit, before or after the commit
 /// loads it. The files belong to the old table: the attempt fails and the retry ingests.
 #[tokio::test]
@@ -1347,7 +1431,7 @@ async fn table_recreated_during_the_batch_fails_and_the_retry_ingests() {
         } else {
             deps.sink.drop_table().await.unwrap();
         }
-        let out = deps.sink.commit_batch(&base, files, &resumed).await;
+        let out = deps.sink.commit_batch(&base, false, files, &resumed).await;
         assert!(matches!(out, Err(SinkError::TableReplaced)), "{out:?}");
         assert_eq!(table_state(&deps).await, (0, None));
 

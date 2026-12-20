@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::stream::{self, StreamExt, TryStreamExt};
 
 use arrow_array::RecordBatch;
 use arrow_cast::cast;
 use iceberg::spec::{
-    DataFile, FormatVersion, Literal, ManifestEntry, ManifestFile, PartitionKey, Struct, Transform,
-    UnboundPartitionSpec,
+    DataFile, FormatVersion, Literal, ManifestEntry, ManifestFile, Operation, PartitionKey,
+    SnapshotRef, Struct, Transform, UnboundPartitionSpec,
 };
 use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
@@ -25,7 +26,8 @@ use iceberg::{
 use iceberg_catalog_glue::GlueCatalogBuilder;
 use iceberg_catalog_rest::{REST_CATALOG_PROP_URI, RestCatalogBuilder};
 use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
-use parquet::file::properties::WriterProperties;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use tokio::task::JoinSet;
 
 use crate::{CatalogKind, Config};
@@ -33,6 +35,9 @@ use floe_cloudtrail::day_label;
 
 /// Manifests read at the same time by a duplicate check.
 const MANIFEST_READS: usize = 64;
+
+/// Difference allowed between the clocks of two Lambdas: one claims, the other commits.
+const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 
 /// Table properties set at creation. `commit_batch` reads them and retries commit conflicts (Glue
 /// `ConcurrentModificationException` = `CatalogCommitConflicts`) with exponential backoff. Library
@@ -162,9 +167,9 @@ impl Sink {
         &self,
         base: &Table,
         files: Vec<DataFile>,
-        resumed: &HashSet<String>,
+        resumed: &HashMap<String, i64>,
     ) -> Result<CommitOutcome, SinkError> {
-        let out = self.commit_batch(base, files, resumed).await?;
+        let out = self.commit_batch(base, false, files, resumed).await?;
         Ok(if out.already_referenced.is_empty() {
             CommitOutcome::Committed
         } else {
@@ -176,14 +181,18 @@ impl Sink {
     /// replaying any subset of a batch adds no duplicate.
     ///
     /// `base` is the table as loaded before the first ledger claim of the batch, and `resumed` the
-    /// paths whose claim was not new. Each attempt loads the table, checks that version for the
+    /// paths whose claim was not new, with the time of their first claim (ms). Each attempt loads the table, checks that version for the
     /// files and commits against that same version: if anyone commits in between, the catalog
     /// rejects it, and the next attempt loads, checks and commits again (docs/design.md 8.8).
+    ///
+    /// `fresh`: `base` was loaded moments ago, so the first attempt uses it instead of loading again.
+    /// Only a saving: if it is not the latest version, that attempt conflicts.
     pub async fn commit_batch(
         &self,
         base: &Table,
+        fresh: bool,
         mut files: Vec<DataFile>,
-        resumed: &HashSet<String>,
+        resumed: &HashMap<String, i64>,
     ) -> Result<BatchCommit, SinkError> {
         let props = base.metadata().table_properties();
         let retries = props.commit_num_retries()? as u64;
@@ -192,8 +201,12 @@ impl Sink {
             Instant::now() + Duration::from_millis(props.commit_total_retry_timeout_ms()?);
         let mut wait = Duration::from_millis(props.commit_min_retry_wait_ms()?);
         let mut out = BatchCommit::default();
+        let mut first = fresh.then(|| base.clone());
         loop {
-            let table = self.load().await?;
+            let table = match first.take() {
+                Some(table) => table,
+                None => self.load().await?,
+            };
             // Another table: `base` says nothing about it, and the files may be gone with the old one.
             if table.metadata().uuid() != base.metadata().uuid() {
                 return Err(SinkError::TableReplaced);
@@ -237,46 +250,49 @@ impl Sink {
     /// the parent snapshots and counts removed entries too, so a file that was committed and then
     /// rewritten by `OPTIMIZE` in between is still found.
     ///
-    /// A resumed file may be anywhere, so it takes every manifest of the current snapshot. So does
-    /// the forced check, and a v1 table, which has no sequence numbers.
+    /// A resumed file may be anywhere, so it takes every manifest of the current snapshot and, for
+    /// each rewrite since its claim, the ones from before that rewrite. The forced check, and a v1
+    /// table, which has no sequence numbers, also take the current snapshot.
     async fn already_in(
         &self,
         table: &Table,
         base: &Table,
         files: &[DataFile],
-        resumed: &HashSet<String>,
+        resumed: &HashMap<String, i64>,
     ) -> Result<HashSet<String>, SinkError> {
         let since = base.metadata().last_sequence_number();
-        let mut every = self.full_check
+        let claimed = files.iter().filter_map(|f| resumed.get(f.file_path()));
+        let claimed_ms = claimed.min();
+        let every = self.full_check
             || base.metadata().format_version() == FormatVersion::V1
-            || files.iter().any(|f| resumed.contains(f.file_path()));
+            || claimed_ms.is_some();
         let paths: HashSet<&str> = files.iter().map(|f| f.file_path()).collect();
 
-        let mut manifests = HashMap::new();
-        let mut next = table.metadata().current_snapshot();
-        while let Some(snapshot) = next
-            && (every || snapshot.sequence_number() > since)
-        {
-            let list = table.manifest_list_reader(snapshot).load().await?;
-            for m in list.entries() {
-                if every || m.sequence_number > since {
-                    manifests.insert(m.manifest_path.clone(), m.clone());
-                }
+        let mut lists = Vec::new();
+        for (i, snapshot) in lineage(table).enumerate() {
+            let all = every && i == 0;
+            if !all && snapshot.sequence_number() <= since {
+                break;
             }
-            every = false; // Older snapshots only matter for what was added since `base`.
-            next = snapshot
-                .parent_snapshot_id()
-                .and_then(|id| table.metadata().snapshot_by_id(id));
+            lists.push((snapshot, if all { i64::MIN } else { since }));
+        }
+        let mut manifests = manifests(table, lists).await?;
+        let current: HashSet<String> = manifests.keys().cloned().collect();
+        if let Some(ms) = claimed_ms {
+            let before = before_rewrites(table, ms - CLOCK_SKEW_MS);
+            manifests.extend(self::manifests(table, before).await?);
         }
 
         let mut found = HashSet::new();
-        for_each_entry(table, manifests.into_values(), |sequence, entry| {
+        for_each_entry(table, manifests, |manifest, entry| {
             let path = entry.file_path();
             // A removed file still counts when an attempt of this object put it there. Not for
             // a new claim under the forced check: the operator may have deleted the rows and
             // the ledger entry to ingest the object again.
             if paths.contains(path)
-                && (entry.is_alive() || sequence > since || resumed.contains(path))
+                && (resumed.contains_key(path)
+                    || manifest.sequence_number > since
+                    || (entry.is_alive() && current.contains(&manifest.manifest_path)))
             {
                 found.insert(path.to_string());
             }
@@ -286,34 +302,74 @@ impl Sink {
     }
 }
 
-/// Calls `visit` with the sequence number of the manifest and each of its entries.
+/// The current snapshot and its ancestors, newest first, as far back as the table retains them.
+fn lineage(table: &Table) -> impl Iterator<Item = &SnapshotRef> {
+    let meta = table.metadata();
+    std::iter::successors(meta.current_snapshot(), |s| {
+        s.parent_snapshot_id()
+            .and_then(|id| meta.snapshot_by_id(id))
+    })
+}
+
+/// The snapshots right before each rewrite (`OPTIMIZE` or any commit that is not an append) since
+/// `since_ms`. An append keeps every entry there was, so the current snapshot shows all the files
+/// ever added except the ones that a rewrite dropped, and these snapshots show those.
+fn before_rewrites(table: &Table, since_ms: i64) -> Vec<(&SnapshotRef, i64)> {
+    lineage(table)
+        .filter(|s| s.summary().operation != Operation::Append && s.timestamp_ms() >= since_ms)
+        .filter_map(|s| table.metadata().snapshot_by_id(s.parent_snapshot_id()?))
+        .map(|s| (s, i64::MIN))
+        .collect()
+}
+
+/// By path, the manifests of these snapshots with a sequence number over the given one.
+async fn manifests(
+    table: &Table,
+    snapshots: Vec<(&SnapshotRef, i64)>,
+) -> Result<HashMap<String, ManifestFile>, SinkError> {
+    let read = |(snapshot, since): (&SnapshotRef, i64)| {
+        let reader = table.manifest_list_reader(snapshot);
+        async move { Ok::<_, SinkError>((reader.load().await?, since)) }
+    };
+    let reads: Vec<_> = snapshots.into_iter().map(read).collect();
+    let mut lists = stream::iter(reads).buffer_unordered(MANIFEST_READS);
+    let mut out = HashMap::new();
+    while let Some((list, since)) = lists.try_next().await? {
+        let newer = list.entries().iter().filter(|m| m.sequence_number > since);
+        out.extend(newer.map(|m| (m.manifest_path.clone(), m.clone())));
+    }
+    Ok(out)
+}
+
+/// Calls `visit` with each entry of these manifests.
 async fn for_each_entry(
     table: &Table,
-    manifests: impl IntoIterator<Item = ManifestFile>,
-    mut visit: impl FnMut(i64, &ManifestEntry),
+    manifests: HashMap<String, ManifestFile>,
+    mut visit: impl FnMut(&ManifestFile, &ManifestEntry),
 ) -> Result<(), SinkError> {
-    let mut manifests = manifests.into_iter();
+    let mut manifests = manifests.into_values();
     let mut reads = JoinSet::new();
     loop {
         while reads.len() < MANIFEST_READS
             && let Some(m) = manifests.next()
         {
             let reader = table.manifest_reader();
-            reads.spawn(async move { (m.sequence_number, reader.read(&m).await) });
+            reads.spawn(async move { (reader.read(&m).await, m) });
         }
         let Some(read) = reads.join_next().await else {
             return Ok(());
         };
-        let (sequence, manifest) = read.expect("manifest read task panicked");
-        for entry in manifest?.entries() {
-            visit(sequence, entry);
+        let (entries, manifest) = read.expect("manifest read task panicked");
+        for entry in entries?.entries() {
+            visit(&manifest, entry);
         }
     }
 }
 
 /// Which of these data file names (the last part of the path) the table holds, or held: an entry of
 /// a removed file counts, because `OPTIMIZE` moved its rows to another file. Reads every manifest of
-/// the current snapshot, once for all the names.
+/// the current snapshot, once for all the names. If some name is not there, also the ones from
+/// before each rewrite that the table still retains.
 pub async fn referenced_names(
     table: &Table,
     names: &HashSet<String>,
@@ -322,14 +378,22 @@ pub async fn referenced_names(
     let Some(snapshot) = table.metadata().current_snapshot() else {
         return Ok(found);
     };
-    let list = table.manifest_list_reader(snapshot).load().await?;
-    for_each_entry(table, list.entries().iter().cloned(), |_, entry| {
+    let current = manifests(table, vec![(snapshot, i64::MIN)]).await?;
+    let seen: HashSet<String> = current.keys().cloned().collect();
+    let mut add = |entry: &ManifestEntry| {
         let name = entry.file_path().rsplit('/').next().unwrap_or_default();
         if names.contains(name) {
             found.insert(name.to_string());
         }
-    })
-    .await?;
+        found.len() == names.len()
+    };
+    let mut all = false;
+    for_each_entry(table, current, |_, entry| all = add(entry)).await?;
+    if !all {
+        let mut older = manifests(table, before_rewrites(table, i64::MIN)).await?;
+        older.retain(|path, _| !seen.contains(path));
+        for_each_entry(table, older, |_, entry| all = add(entry)).await?;
+    }
     Ok(found)
 }
 
@@ -414,6 +478,15 @@ async fn ensure_table(
     Ok(())
 }
 
+/// zstd at its fastest level: on real objects higher levels take longer for the same size. No
+/// statistics per page: a file is one object, usually smaller than one page.
+pub fn writer_properties() -> WriterProperties {
+    WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .set_statistics_enabled(EnabledStatistics::Chunk)
+        .build()
+}
+
 async fn write_file(
     table: &Table,
     batch: RecordBatch,
@@ -423,7 +496,7 @@ async fn write_file(
     let meta = table.metadata();
     let batch = onto_table_schema(batch, meta.current_schema())?;
     let rolling = RollingFileWriterBuilder::new(
-        ParquetWriterBuilder::new(WriterProperties::default(), meta.current_schema().clone()),
+        ParquetWriterBuilder::new(writer_properties(), meta.current_schema().clone()),
         usize::MAX,
         table.file_io().clone(),
         TableLocation(meta.location().to_string()),

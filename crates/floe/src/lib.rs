@@ -61,6 +61,8 @@ pub struct Config {
     pub full_duplicate_check: bool,
     /// Emit counters as CloudWatch custom metrics (EMF) and not only as JSON log lines.
     pub custom_metrics: bool,
+    /// Memory of the function, set by Lambda. Limits how many objects are unzipped at once.
+    pub memory_mb: u32,
 }
 
 impl Config {
@@ -93,7 +95,9 @@ impl Config {
             "false" => Ok(false),
             other => Err(format!("{name} must be true or false, got {other}")),
         };
+        let memory_mb = get("AWS_LAMBDA_FUNCTION_MEMORY_SIZE").and_then(|m| m.parse().ok());
         Ok(Config {
+            memory_mb: memory_mb.unwrap_or(512),
             catalog,
             rest_uri: get("FLOE_REST_URI").unwrap_or_else(|| "http://localhost:8181".into()),
             warehouse,

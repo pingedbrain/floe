@@ -1833,6 +1833,7 @@ dependencies = [
  "clap",
  "flate2",
  "floe-cloudtrail",
+ "futures",
  "hex",
  "iceberg",
  "iceberg-catalog-glue",

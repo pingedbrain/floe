@@ -7,8 +7,13 @@ cd "$(dirname "$0")/.."
 
 if [[ "${E2E_COMPOSE:-0}" == 1 ]]; then
   docker compose -f crates/floe/docker-compose.yml up -d
-  sleep 5
-  curl -s -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse >/dev/null || true
+  # Until the storage answers: the bucket is created, or it was there already (409).
+  for _ in $(seq 60); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse || true)
+    [[ "$code" == 200 || "$code" == 409 ]] && break
+    sleep 1
+  done
+  until curl -sf http://localhost:8181/v1/config >/dev/null; do sleep 1; done
 fi
 
 # One cargo at a time.

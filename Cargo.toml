@@ -12,7 +12,7 @@ rust-version = "1.95"
 # arrow/parquet must match what iceberg 0.11.0 uses (58.4.x).
 arrow-array = "=58.4.2"
 arrow-schema = "=58.4.2"
-parquet = "=58.4.2"
+parquet = { version = "=58.4.2", features = ["zstd"] }
 iceberg = "=0.11.0"
 iceberg-catalog-rest = "=0.11.0"
 iceberg-storage-opendal = { version = "=0.11.0", features = ["opendal-s3"] }
@@ -23,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 thiserror = "2"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 percent-encoding = "=2.3.2"
 sha2 = "=0.11.3"
 hex = "=0.4.3"
@@ -35,4 +36,4 @@ aws-sdk-sqs = { version = "=1.114.0", features = ["behavior-version-latest"] }
 clap = { version = "=4.6.10", features = ["derive"] }
 lambda_runtime = "=1.5.1"
 aws_lambda_events = { version = "=1.2.2", default-features = false, features = ["sqs"] }
-tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "sync"] }
