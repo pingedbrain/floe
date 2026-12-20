@@ -132,6 +132,7 @@ List prices, us-east-2: Lambda arm64 $0.0000133334/GB-s and $0.20/M requests; SQ
 - Objects per commit assume that objects arrive evenly and the default 30 s batch window. A longer `batch_window_s` (up to 300) means fewer commits and more delay.
 - What the 0.2.0 changes remove, for a new table with 288 one-object commits a day and manifests never merged: 37 million manifest GETs in the first month, **$14.93**, growing every month; $0.11 of idle polling of the backfill mapping; $1.50 of custom metrics (5 metrics at $0.30, if the account already uses its 10 free ones).
 - Storage adds about $0.03 per month of data for 288 objects a day of this benchmark's average size (143.6 KB gz), cumulative.
+- The daily reconcile, when nothing was missed, is computed and not measured: $0.003 per month at 288 objects a day, $0.02 at 2,880, $0.21 at 28,800 and $2.1 at 288,000 (LIST calls, half a DynamoDB read unit per object checked, Lambda time assumed). Its alarm is $0.10 per month after 10 free alarms.
 - Not included: Athena, compaction, CloudWatch Logs ingestion, the DLQ alarm ($0.10 per month after 10 free alarms), free tiers, data transfer. SQS and Glue each have 1M free requests per month, which covers the idle polling and a small account's catalog calls.
 
 ## Problems found (before) and status

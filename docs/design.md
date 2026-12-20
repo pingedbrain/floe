@@ -455,6 +455,20 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 
 **Protección que se pierde.** Un objeto que está en la tabla pero no en el ledger (ingerido por 0.1.0, o ledger perdido) parece nuevo, y su archivo puede estar en un manifest viejo. `full_duplicate_check` (`FLOE_FULL_DUPLICATE_CHECK`, apagado) vuelve a leer todos los manifests en cada commit. Hay que prenderlo mientras se reprocesan esos objetos.
 
+## 8.9 Decisión: reconciliación diaria (0.2.0)
+
+**Problema.** S3 puede no mandar un aviso y no lo reenvía. En la prueba en AWS, un objeto escrito 3 minutos después de crear la notificación nunca generó un mensaje. Sin mensaje no hay error, ni DLQ, ni alarma: solo se ve comparando el bucket con lo procesado.
+
+**Qué hace floe.** Una vez por día, EventBridge Scheduler invoca la misma Lambda con `{"reconcile": {...}}`. Lista las carpetas de entrega de los últimos 2 días y hoy, busca cada objeto en el ledger (`BatchGetItem`) y manda a la cola de ingesta los que no tienen entrada.
+
+- **Sin entrada es la única señal de "nunca avisado".** El claim es lo primero que hace la ingesta. Una entrada pendiente ya se intentó: está en la DLQ, en vuelo o fue sobrescrita. Se cuenta y no se reenvía, para no repetir todos los días un objeto roto.
+- **Objetos de menos de una hora:** quedan para la próxima corrida. Si la cola viene más atrasada que eso, se manda un aviso repetido y el ledger lo descarta.
+- **Sin entrada no siempre es "no está en la tabla"** (ledger perdido, 0.1.0). El aviso lleva `floeCheckTable: true` y el handler busca el nombre determinístico del Parquet en todos los manifests de la base, una vez por lote y antes del primer claim. Si está, completa el ledger sin leer ni escribir nada. Si no está, sigue como un objeto nuevo: cualquier commit posterior a la base lo ve el chequeo de §8.8.
+- **Por qué no se lo trata como un Resume:** el Resume reescribe el Parquet en el mismo path antes de chequear. Con un claim nuevo `ingested_at` es otro, así que pisaría con otros bytes un archivo que la tabla ya referencia. Además el objeto se bajaría y parsearía para nada.
+- **Las entradas borradas cuentan como presentes:** `OPTIMIZE` movió esas filas a otro archivo. También evita que vuelvan filas borradas a propósito. El rastro dura hasta el segundo `OPTIMIZE` (§8.8).
+- **Fallar fuerte:** un error de listado, de ledger o de envío, o una ventana que no entra en el timeout, hace fallar la invocación. Como eso no deja mensajes en la DLQ, hay una alarma sobre los errores de la Lambda.
+- **Campo desconocido para S3:** un aviso común no lo trae, y cualquier valor distinto de `true` se ignora, así que no puede romper un aviso real.
+
 ## 9. Roadmap
 
 | Fase | Alcance | Criterio de "listo" |

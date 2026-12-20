@@ -11,6 +11,7 @@ GBS = 0.0000133334       # Lambda arm64, per GB-second
 LAMBDA_REQ = 0.20 / M
 SQS_REQ = 0.40 / M       # first 1M per month are free
 WRU = 0.625 / M          # DynamoDB on-demand write (AWS price list, us-east-2, 2026-12-19)
+RRU = 0.125 / M          # [a] DynamoDB on-demand read: a fifth of a write
 S3_PUT = 5.00 / M
 S3_GET = 0.40 / M
 GLUE_REQ = 1.00 / M      # [a] rate; first 1M per month are free
@@ -32,6 +33,11 @@ GBS_IN_100 = 0.097       # [m] per object in batches of up to 100, 512 MB (docs/
                          # [a] for other sizes: the first object costs GBS_ALONE, each other one this
 # Idle
 EMPTY_RECEIVES_H = 380   # [m] per event source mapping, per hour, all the time
+# Reconcile: one run a day over 2 days back and today
+RECONCILE_DAYS = 3        # [c] at most: today is partial
+RECONCILE_RRU = 0.5      # [c] eventually consistent read of a small item, also when it is absent
+RECONCILE_FOLDERS = 3    # [c] LISTs to find the folders with one account and region
+RECONCILE_GBS = 1.0      # [a] plus 1 GB-s per 1,000 objects checked, not measured
 # 0.2.0 before the incremental duplicate check, for comparison
 OLD_LOADS = 2            # [m] more table loads per one-object commit (4 instead of 2)
 OLD_LIST_GET = 1         # [m] the manifest list was read twice
@@ -51,6 +57,13 @@ def total_per_object(n):
     return per_object() + per_commit(n) / n + (GBS_ALONE + (n - 1) * GBS_IN_100) / n * GBS
 
 
+def reconcile_month(day):
+    checked = day * RECONCILE_DAYS
+    lists = RECONCILE_FOLDERS + ceil(checked / 1000)
+    run = checked * RECONCILE_RRU * RRU + lists * S3_PUT + RECONCILE_GBS * (1 + checked / 1000) * GBS + LAMBDA_REQ
+    return 30 * run
+
+
 def main():
     alone, full = total_per_object(1), total_per_object(100)
     idle = EMPTY_RECEIVES_H * HOURS * SQS_REQ
@@ -64,6 +77,10 @@ def main():
     for day, n in [(288, 1), (2880, 1), (28800, 10), (288000, 100)]:
         cost = total_per_object(n)
         print(f"| {day:,} | {n} | {cost * M:.1f} | {day * 30 * cost + idle:.2f} |")
+
+    print("\nDaily reconcile, nothing missed (computed, not measured):")
+    for day in (288, 2880, 28800, 288000):
+        print(f"- {day:,} objects per day: ${reconcile_month(day):.3f} per month")
 
     print("\nThe same cost per raw GB, only to show how much it depends on the size of the objects")
     print("(Lambda time held constant, so large objects are underestimated):\n")

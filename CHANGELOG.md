@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 - Release workflow on `v*` tags: Lambda arm64 zip and the CLI for linux x86_64, linux arm64 and macOS arm64, with `SHA256SUMS`, attached to a draft prerelease.
 - Terraform: optional scheduled Athena maintenance (`maintenance_enabled`, off by default): retention property, daily `VACUUM`, weekly `OPTIMIZE ... REWRITE DATA USING BIN_PACK`. Exercised in one ephemeral AWS run.
 
+- Daily reconcile (`reconcile_enabled`, default true; `reconcile_schedule`, `reconcile_lookback_days`): the Lambda lists the last two delivery days and today, and queues the objects that have no ledger entry, because S3 can miss a notification and never resends it (found in a live AWS test). Objects it sends are looked up in the whole table before they are ingested, so a lost ledger or an upgrade from 0.1.0 adds no duplicate. Adds `s3:ListBucket` on the source prefix, `dynamodb:BatchGetItem` and `sqs:SendMessage` to the Lambda role, an alarm on Lambda errors, and the output `source_bucket_list_policy_statement`: **a source bucket in another account must allow the listing, or every run fails.** On an existing bucket the first run also ingests the last two days from before the install. Tested locally, not run in AWS.
 - Terraform `full_duplicate_check` (`FLOE_FULL_DUPLICATE_CHECK`, default false): compares new files with every manifest of the table on each commit. Needed while objects that are in the table but not in the ledger may come back (see Changed).
 - `bench/commit_growth.sh`: counts the S3 and catalog requests of a commit, and times it, after 10 to 1,000 commits, for this tree or another revision.
 
@@ -22,7 +23,7 @@ All notable changes to this project are documented here. The format follows
 - **The duplicate check no longer reads the whole table.** A commit used to read every manifest of the table, so its cost and duration grew with each commit. Now a batch looks for its files only in commits made since it started, and reads every manifest only when one of its objects is a retry. floe checks and commits against the same table version, and does its own commit retries with the same `commit.retry.*` properties. Design and race analysis in `docs/design.md` §8.8, numbers in `docs/benchmark.md`. Run in AWS on a live test for about an hour, without concurrent writers. **Upgrading from 0.1.0:** set `full_duplicate_check = true` while messages or backfills may bring back objects that 0.1.0 ingested, or they are ingested twice.
 - One table load per batch to write the files, instead of one per object, and one to commit.
 - A table dropped and recreated during a batch fails that batch; the retry ingests into the new table. Before, the files of the old table were committed to the new one.
-- CloudWatch custom metrics are opt-in: Terraform `custom_metrics_enabled` (`FLOE_CUSTOM_METRICS`, default false). The same values are always logged as JSON lines. Custom metrics cost $0.30 each per month after the first 10, and floe emits at least 5. The DLQ alarm is unchanged.
+- CloudWatch custom metrics are opt-in: Terraform `custom_metrics_enabled` (`FLOE_CUSTOM_METRICS`, default false). The same values are always logged as JSON lines. Custom metrics cost $0.30 each per month after the first 10, and floe emits at least 7. The DLQ alarm is unchanged.
 - The backfill queue and its event source mapping exist only with Terraform `backfill_enabled` (default false); the `backfill_queue_url` output is null without it. `floe backfill` refuses an empty `--queue-url`, and stops when the queue accepts nothing from the first batch.
 - Cost figures are per object, per commit and per month, with their conditions, and no longer one price per GB, which depends mostly on object size. The DynamoDB price is corrected to $0.625 per million writes (was $1.25).
 - `floe backfill` lists each region folder once, paginated: from `--from` (start_after) to the first key past `--to`, both ends inclusive. It replaces one LIST per day per region per account, done twice. Sending reports what the queue accepted and what was not sent, counted at send time.
@@ -39,6 +40,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- S3 errors of `floe backfill` say what S3 answered (`AccessDenied`, `NoSuchBucket`) and not only `service error`.
 - EMF lines carry the `Timestamp` that CloudWatch requires. Without it every custom metric was dropped.
 - Replay after `OPTIMIZE` with an expired ledger entry duplicated rows (found in AWS). Fixed by the ledger change above. Re-run in AWS on 2026-12-19: a replay after `OPTIMIZE` added 0 rows.
 - Overwriting a failed object and then redriving its old message ingested the content twice (found in AWS). Fixed by the conditional GET above. Re-run in AWS on 2026-12-19: one `superseded` duplicate, and the new content is present once.

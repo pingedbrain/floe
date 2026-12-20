@@ -59,7 +59,7 @@ What is in the code today:
 - `crates/floe-cloudtrail`: CloudTrail parsing (`parse.rs`), Arrow schema (`schema.rs`), error types.
 - `crates/floe`: the Lambda, and `floe backfill` (same binary). `backfill.rs` (discover and send existing objects), `handler.rs` (SQS batch, per-record failures), `key.rs` (S3 key
   decoding; digests and Insights files are skipped by path segment, never by substring), `process.rs`
-  (claim, read, write, commit, complete), `sink.rs` (Iceberg table load/create, duplicate check, `fast_append`),
+  (claim, read, write, commit, complete), `reconcile.rs` (daily check for objects never notified), `sink.rs` (Iceberg table load/create, duplicate check, `fast_append`),
   `ledger.rs` (DynamoDB claim/complete), `metrics.rs` (counters as JSON log lines, optionally EMF).
 - `deploy/terraform`: the whole AWS stack (bucket, notification, queues, ledger, Glue database, Lambda, IAM).
 - `bench/`: synthetic CloudTrail generator and the benchmark runner (see `docs/benchmark.md`).
@@ -111,13 +111,24 @@ created. Full variable list and the destroy procedure are in
 throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
 creates it, not Terraform).
 
-### After the first apply: catch up once
+### Objects that S3 never notified
 
-A new S3 notification can take about five minutes to start working, and S3 does not resend what it
-missed (AWS documents the delay for EventBridge; we also saw it with the direct queue). In a live test, an object written three
-minutes after the notification was created never produced a message, and no alarm can see that. Wait
-about ten minutes, then run [`floe backfill`](#backfill-objects-that-already-exist) for today's date.
-Objects already ingested are skipped, so it adds only what is missing.
+S3 can miss a notification and does not resend it. A new one can take about five minutes to start
+working (AWS documents that for EventBridge; we also saw it with the direct queue): in a live test, an
+object written three minutes after the notification was created never produced a message, and no queue
+or DLQ alarm can see that.
+
+So once a day (05:00 UTC) the same Lambda lists the last two days and today, looks every object up in
+the ledger, and queues the ones that have no entry (`reconcile_enabled`, on by default). Nothing to run
+by hand: an object missed today is in the table after the next run.
+
+- Objects under an hour old wait for the next run.
+- Objects that failed (a pending ledger entry) are counted and not sent again: they are in the DLQ or in
+  flight.
+- A run that cannot check the whole window fails, and the `ingest-errors` alarm fires. The counts are in
+  the log: `ReconcileListed`, `ReconcileMissing`, `ReconcilePending` and others.
+- It is not a backfill: anything missed before the window needs
+  [`floe backfill`](#backfill-objects-that-already-exist).
 
 ### Existing bucket
 
@@ -140,6 +151,11 @@ terraform apply -var source_bucket=my-logs -var source_events=s3
 A bucket that is not floe's needs an explicit `source_events`. Only `s3` touches its notifications.
 Keys with `+` or `%` work in all three modes. `source_prefix` (default `AWSLogs/`) scopes the
 notification filter and the IAM read policy.
+
+The first daily run also ingests what the bucket already has from the last two days: those objects have
+no ledger entry either. If you do not want that, apply with `reconcile_enabled=false` and turn it on
+three days later. A bucket in another account must allow floe to list it, or every run fails:
+see [`deploy/terraform/README.md`](deploy/terraform/README.md).
 
 ### Backfill: objects that already exist
 
@@ -222,8 +238,11 @@ us-east-2 list prices, 512 MB, before storage, Athena, CloudWatch Logs and free 
   manifest (measured at 10 to 1,000 commits, see [`docs/benchmark.md`](docs/benchmark.md)). Before, each commit read them
   all: about $15 of S3 GETs in the first month at 288 commits a day, and more every month after.
 - `custom_metrics_enabled` (off) publishes floe's counters as CloudWatch custom metrics: $0.30 per
-  metric per month after the account's first 10, and floe emits at least 5. The same values are always
+  metric per month after the account's first 10, and floe emits at least 7. The same values are always
   in the log as JSON lines. The DLQ alarm does not need them.
+- The daily check for missed objects (`reconcile_enabled`, on) adds less than $0.01 per month at 288
+  objects a day and about $0.21 at 28,800 (computed, not measured), plus $0.10 for its alarm after the
+  account's first 10.
 - `backfill_enabled` (off) adds about $0.11 per month of idle polling beyond the SQS free tier.
 
 ## Development
@@ -244,13 +263,14 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
-- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. See [CHANGELOG](CHANGELOG.md).
+- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first, also under the files that the last `OPTIMIZE` removed. Two `OPTIMIZE` runs inside the reconcile window would hide them; the default is weekly. See [CHANGELOG](CHANGELOG.md).
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
 - The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm was exercised in an earlier ephemeral run (alarm to `ALARM`, then `OK`). The redrive procedure was exercised again in the 2026-12-19 run. The ledger TTL is disabled in AWS (`describe-time-to-live`: DISABLED).
 - Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.
 - **Duplicates after `OPTIMIZE` and ledger expiry: fixed, and re-run in AWS with 0 new rows.** Ledger entries no longer expire (the DynamoDB TTL is off), so a replay after `OPTIMIZE` finds its completed entry and adds nothing. Before the fix, in AWS: a replay of an object whose entry had expired (7-day TTL) after `OPTIMIZE` duplicated its rows (+391 rows for one object). Storage estimate, not measured: about 100k small items per year for a typical account. See [`docs/compaction.md`](docs/compaction.md).
 - **Residual case, narrower but not closed.** An object whose commit succeeded but whose ledger entry was never marked completed (a crash between commit and complete) stays pending. If `OPTIMIZE` rewrites its file before the retry, the retry still finds the removed file's entry in the table and adds nothing (tested locally, with pyiceberg doing the rewrite). Another `OPTIMIZE`, or any writer that drops entries of removed files, erases that trace, and then the retry commits the object again.
 - **Overwrite then redrive duplicates: fixed, and re-run in AWS: the content is present once.** The object GET is conditional on the notified ETag (`If-Match`). If the key was overwritten after the notification, the GET returns 412 and the old message is acked as `superseded` (no data file; counted as `DuplicateObjects` with reason `superseded`). The overwrite's own notification ingests the new content. Before the fix, in AWS, the redriven old message ingested the new content a second time. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
+- **Reconcile has not run in AWS.** Tested locally with RustFS, a stand-in DynamoDB endpoint for the ledger lookup, a queue test double and mocked Terraform.
 - The benchmark is one account, one region, one run per configuration.
 
 ## License
