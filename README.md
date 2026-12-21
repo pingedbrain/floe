@@ -215,8 +215,9 @@ Measured on one account, us-east-2, Lambda arm64 512 MB, synthetic CloudTrail ob
 compressed, and a few of about 5 MB). Full method, raw numbers and the cost table are in
 [`docs/benchmark.md`](docs/benchmark.md).
 
-- **Throughput:** 97 objects/min (100-object burst), 253/min (1,000), 323/min (5,000), at 512 MB with 2 Lambdas. Before batching commits it was 5.3/min.
-- **Correctness:** 6,100 of 6,100 objects committed exactly once (4,546,351 rows, no duplicates, no partial objects). DLQ empty, no Lambda errors or throttles. 3 commit conflicts in total, all retried by iceberg-rust.
+- **Throughput (0.2.0):** about 1,000 objects/min at 512 MB with 2 Lambdas: 1,004 and 967 in two runs of the same 5,000 objects (6,036,436 events), against 370 for the code before the performance changes on the same data and stack. 1,458/min at 1,024 MB and 1,871/min at 1,769 MB, at a higher cost per object. Before batching commits it was 5.3/min.
+- **Lambda compute per object:** 0.027 to 0.029 GB-s at 512 MB, against 0.088 before. Parquet on S3: 479 MB against 846 MB for the same rows (zstd).
+- **Correctness:** in every run since commits are batched, `count(*)` = `count(distinct event_id)` = the generator's total. The first 0.2.0 round: 6,100 of 6,100 objects committed exactly once, no partial objects, DLQ empty.
 - **How:** one Iceberg `fast_append` per SQS batch (up to 100 objects) and at most 2 concurrent writers. The first run, one commit per object with 10 writers, lost 181 of 1,000 objects to commit conflicts. Both rounds are in `docs/benchmark.md`.
 
 ## Cost
@@ -228,15 +229,18 @@ us-east-2 list prices, 512 MB, before storage, Athena, CloudWatch Logs and free 
 |---|---|---|---|
 | 288 (one account and region, one object every 5 min) | 1 | 33.7 | 0.40 |
 | 2,880 | 1 | 33.7 | 3.02 |
-| 28,800 | 10 | 10.9 | 9.51 |
-| 288,000 | 100 | 8.7 | 75.01 |
+| 28,800 | 10 | 10.0 | 8.79 |
+| 288,000 | 100 | 7.8 | 67.14 |
 
 - **Cost per GB depends mostly on the size of your objects**, because almost everything is charged per
   object or per commit. At one object per commit it is about $0.02 per raw GB with 1.4 MB of JSON per
   object, and about $0.67 with 50 KB, close to what Security Lake charges. Look at your object count.
-- The cost of a commit does not grow with the number of earlier commits: a new object reads no old
-  manifest (measured at 10 to 1,000 commits, see [`docs/benchmark.md`](docs/benchmark.md)). Before, each commit read them
-  all: about $15 of S3 GETs in the first month at 288 commits a day, and more every month after.
+- A new object reads no old manifest, so the duplicate check no longer grows with the number of
+  earlier commits (measured at 10 to 1,000 commits, see [`docs/benchmark.md`](docs/benchmark.md)). Before, each commit read
+  them all: about $15 of S3 GETs in the first month at 288 commits a day, and more every month after.
+  The table metadata (`metadata.json`) still grows with the snapshots kept and is written again on each
+  commit. The daily maintenance keeps it to 5 days of snapshots, and new tables write it gzip-compressed
+  (about 6 times smaller, checked with Athena reads, `OPTIMIZE` and `VACUUM`).
 - `custom_metrics_enabled` (off) publishes floe's counters as CloudWatch custom metrics: $0.30 per
   metric per month after the account's first 10, and floe emits at least 7. The same values are always
   in the log as JSON lines. The DLQ alarm does not need them.
@@ -263,14 +267,14 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
-- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first, also under the files that the last `OPTIMIZE` removed. Two `OPTIMIZE` runs inside the reconcile window would hide them; the default is weekly. See [CHANGELOG](CHANGELOG.md).
+- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first, including the snapshots kept from before each `OPTIMIZE` (5 days by default). See [CHANGELOG](CHANGELOG.md).
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
 - The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm was exercised in an earlier ephemeral run (alarm to `ALARM`, then `OK`). The redrive procedure was exercised again in the 2026-12-19 run. The ledger TTL is disabled in AWS (`describe-time-to-live`: DISABLED).
-- Snapshot expiration and compaction are optional scheduled Athena jobs (`maintenance_enabled`, off by default). Verified in one ephemeral run: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged.
+- Snapshot expiration and compaction are scheduled Athena jobs, daily and on by default (`maintenance_enabled`). Verified in ephemeral runs: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged. Tables created before 0.2.0 keep uncompressed metadata: Athena refuses to set `write.metadata.compression-codec`.
 - **Duplicates after `OPTIMIZE` and ledger expiry: fixed, and re-run in AWS with 0 new rows.** Ledger entries no longer expire (the DynamoDB TTL is off), so a replay after `OPTIMIZE` finds its completed entry and adds nothing. Before the fix, in AWS: a replay of an object whose entry had expired (7-day TTL) after `OPTIMIZE` duplicated its rows (+391 rows for one object). Storage estimate, not measured: about 100k small items per year for a typical account. See [`docs/compaction.md`](docs/compaction.md).
-- **Residual case, narrower but not closed.** An object whose commit succeeded but whose ledger entry was never marked completed (a crash between commit and complete) stays pending. If `OPTIMIZE` rewrites its file before the retry, the retry still finds the removed file's entry in the table and adds nothing (tested locally, with pyiceberg doing the rewrite). Another `OPTIMIZE`, or any writer that drops entries of removed files, erases that trace, and then the retry commits the object again.
+- **Crash between commit and ledger `complete`, then `OPTIMIZE`: closed while the snapshots last.** The retry looks for its files in the current snapshot and in the snapshot from just before each `OPTIMIZE` since its first claim, so two or more `OPTIMIZE` runs no longer hide the commit (tested locally, with pyiceberg doing the rewrites). After `VACUUM` expires those snapshots (5 days by default), a retry of such an object adds its rows again: redrive the DLQ before that.
 - **Overwrite then redrive duplicates: fixed, and re-run in AWS: the content is present once.** The object GET is conditional on the notified ETag (`If-Match`). If the key was overwritten after the notification, the GET returns 412 and the old message is acked as `superseded` (no data file; counted as `DuplicateObjects` with reason `superseded`). The overwrite's own notification ingests the new content. Before the fix, in AWS, the redriven old message ingested the new content a second time. See [`deploy/terraform/README.md`](deploy/terraform/README.md).
-- **Reconcile has not run in AWS.** Tested locally with RustFS, a stand-in DynamoDB endpoint for the ledger lookup, a queue test double and mocked Terraform.
+- **Reconcile, run in AWS on the long test (2026-12-20):** with the bucket notification removed for 20 minutes, 4 of 320 objects were never notified. One run found exactly those 4 in 0.2 s and queued them: 320 of 320 objects and 10,503 of 10,503 events, none repeated. A second run sent nothing. Not run in AWS: a source bucket in another account.
 - The benchmark is one account, one region, one run per configuration.
 
 ## License

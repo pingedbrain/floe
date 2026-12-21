@@ -29,7 +29,9 @@ COMMIT_GET = 1 + 3       # [m] manifest list, [c] metadata.json on each of 3 tab
 COMMIT_GLUE = 3 + 1      # [m] 2 loads by floe, [c] 1 load and 1 update inside the Glue commit
 # Lambda
 GBS_ALONE = 0.75 * 0.5   # [m] 750 ms billed, one object per commit, small table; [a] at 512 MB
-GBS_IN_100 = 0.097       # [m] per object in batches of up to 100, 512 MB (docs/benchmark.md).
+GBS_IN_100 = 0.028       # [m] per object in batches of up to 100, 512 MB: 0.0267 and 0.0289 in two
+                         # runs of the same 5,000 objects (docs/benchmark.md). 0.088 before the
+                         # 0.2.0 performance changes.
                          # [a] for other sizes: the first object costs GBS_ALONE, each other one this
 # Idle
 EMPTY_RECEIVES_H = 380   # [m] per event source mapping, per hour, all the time

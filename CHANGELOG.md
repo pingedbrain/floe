@@ -12,13 +12,22 @@ All notable changes to this project are documented here. The format follows
 - Terraform: existing source bucket (`source_bucket`) with `source_events` = `sns`, `eventbridge` or `s3`, `source_sns_topic_arn`, `source_prefix` and `source_kms_key_arn`. The module never changes an existing bucket unless `source_events` is `s3`. Mode combinations are checked at plan time (`terraform test`, mocked provider).
 - Terraform: backfill queue (`backfill_queue_url`) with its own event source mapping capped at 2 Lambdas, sharing the DLQ. Outputs `lambda_role_arn` and `source_bucket_policy_statement` for cross-account reads.
 - Release workflow on `v*` tags: Lambda arm64 zip and the CLI for linux x86_64, linux arm64 and macOS arm64, with `SHA256SUMS`, attached to a draft prerelease.
-- Terraform: optional scheduled Athena maintenance (`maintenance_enabled`, off by default): retention property, daily `VACUUM`, weekly `OPTIMIZE ... REWRITE DATA USING BIN_PACK`. Exercised in one ephemeral AWS run.
+- Terraform: scheduled Athena maintenance (`maintenance_enabled`, on by default): retention property, then `VACUUM` and `OPTIMIZE ... REWRITE DATA USING BIN_PACK`, all daily. Without it a table keeps one small file per object and one more `metadata.json` per commit. Exercised in ephemeral AWS runs.
 
-- Daily reconcile (`reconcile_enabled`, default true; `reconcile_schedule`, `reconcile_lookback_days`): the Lambda lists the last two delivery days and today, and queues the objects that have no ledger entry, because S3 can miss a notification and never resends it (found in a live AWS test). Objects it sends are looked up in the whole table before they are ingested, so a lost ledger or an upgrade from 0.1.0 adds no duplicate. Adds `s3:ListBucket` on the source prefix, `dynamodb:BatchGetItem` and `sqs:SendMessage` to the Lambda role, an alarm on Lambda errors, and the output `source_bucket_list_policy_statement`: **a source bucket in another account must allow the listing, or every run fails.** On an existing bucket the first run also ingests the last two days from before the install. Tested locally, not run in AWS.
+- Daily reconcile (`reconcile_enabled`, default true; `reconcile_schedule`, `reconcile_lookback_days`): the Lambda lists the last two delivery days and today, and queues the objects that have no ledger entry, because S3 can miss a notification and never resends it (found in a live AWS test). Objects it sends are looked up in the whole table before they are ingested, so a lost ledger or an upgrade from 0.1.0 adds no duplicate. Adds `s3:ListBucket` on the source prefix, `dynamodb:BatchGetItem` and `sqs:SendMessage` to the Lambda role, an alarm on Lambda errors, and the output `source_bucket_list_policy_statement`: **a source bucket in another account must allow the listing, or every run fails.** On an existing bucket the first run also ingests the last two days from before the install. Run in AWS on the long test: 4 objects missed during a 20-minute notification outage were found and ingested, with no other object sent or repeated.
 - Terraform `full_duplicate_check` (`FLOE_FULL_DUPLICATE_CHECK`, default false): compares new files with every manifest of the table on each commit. Needed while objects that are in the table but not in the ledger may come back (see Changed).
 - `bench/commit_growth.sh`: counts the S3 and catalog requests of a commit, and times it, after 10 to 1,000 commits, for this tree or another revision.
 
 ### Changed
+
+- **Ingest is about 2.6 times faster and uses about a third of the Lambda compute per object.** Same 5,000 synthetic objects (6,036,436 events), same stack, 512 MB and 2 Lambdas: 1,004 and 967 objects/min in two runs, against 370 before; 0.027 to 0.029 GB-s per object against 0.088. Every run: `count(*)` = `count(distinct event_id)` = the generator's total. Details in `docs/benchmark.md`. What changed:
+  - The CloudTrail parser reads each file once and borrows its strings from it. It used to parse every record four times. Same output, checked against the old parser on 301 real objects (7,257 rows) and 2 synthetic ones (40,178 rows), and 2.4 to 3.9 times faster on its own.
+  - The objects of a batch are claimed, read, parsed and written concurrently (16 at a time), and as many unzip at once as fit in the function's memory, by the uncompressed size in the gzip trailer. The ledger is completed concurrently too. The same object twice in a batch is processed once.
+  - Parquet files are zstd-compressed (level 1), with statistics per column chunk instead of per page: 43% less S3 storage on the synthetic data, 28% on a real object of median size.
+  - A commit within 2 seconds of the batch's table load commits against that load, instead of loading again. If the table moved, it conflicts and retries as before.
+  - Not kept: thin LTO, which was slower (892 objects/min).
+- New tables write `metadata.json` gzip-compressed (`write.metadata.compression-codec`): about 6 times smaller. Checked in AWS on a table of 6 million rows: Athena reads it, and `OPTIMIZE`, `VACUUM` and floe's commits keep working. Existing tables are unchanged: Athena refuses to set this property.
+- A retry after a crash between commit and ledger `complete` also looks at the snapshots from just before each `OPTIMIZE` since its first claim. Two `OPTIMIZE` runs used to hide its commit, and the retry ingested it again. So do reconcile's lookups. Both hold while `VACUUM` keeps those snapshots (5 days by default).
 
 - **The duplicate check no longer reads the whole table.** A commit used to read every manifest of the table, so its cost and duration grew with each commit. Now a batch looks for its files only in commits made since it started, and reads every manifest only when one of its objects is a retry. floe checks and commits against the same table version, and does its own commit retries with the same `commit.retry.*` properties. Design and race analysis in `docs/design.md` §8.8, numbers in `docs/benchmark.md`. Run in AWS on a live test for about an hour, without concurrent writers. **Upgrading from 0.1.0:** set `full_duplicate_check = true` while messages or backfills may bring back objects that 0.1.0 ingested, or they are ingested twice.
 - One table load per batch to write the files, instead of one per object, and one to commit.
@@ -40,6 +49,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Two Lambdas that start at the same time on a new table: one failed its start with `AlreadyExistsException` from Glue and was retried by Lambda, so nothing was lost. Now whoever loses the race finds the table and starts. Seen in 5 of 6 AWS benchmark rounds.
 - S3 errors of `floe backfill` say what S3 answered (`AccessDenied`, `NoSuchBucket`) and not only `service error`.
 - EMF lines carry the `Timestamp` that CloudWatch requires. Without it every custom metric was dropped.
 - Replay after `OPTIMIZE` with an expired ledger entry duplicated rows (found in AWS). Fixed by the ledger change above. Re-run in AWS on 2026-12-19: a replay after `OPTIMIZE` added 0 rows.
@@ -49,7 +59,7 @@ All notable changes to this project are documented here. The format follows
 
 - A superseded entry stays pending in the ledger, one item per overwritten version. Storage cost only.
 - Backfill cannot see the archive access tiers of Intelligent-Tiering in the listing. Their GET should fail, so the message goes to the DLQ. Expected, not tested.
-- Crash between commit and ledger `complete`, then `OPTIMIZE` before the retry: the retry now finds the removed file's entry and adds nothing, until a second `OPTIMIZE` drops that entry. Then the retry duplicates the object. Tested locally with pyiceberg as the rewriter, not with Athena. See the README Limits.
+- Crash between commit and ledger `complete`, then `OPTIMIZE` before the retry: the retry now finds the removed file's entry and adds nothing (see Changed for two or more `OPTIMIZE` runs). Tested locally with pyiceberg as the rewriter, not with Athena. See the README Limits.
 
 ### Verified in AWS (2026-12-19, ephemeral stack, synthetic data, destroyed)
 

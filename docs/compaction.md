@@ -15,7 +15,7 @@ Cada snapshot también suma metadata (manifest list, manifests). Sin expirar sna
 
 ## Opción 1: Athena (sin cluster)
 
-Implementada en Terraform detrás de `maintenance_enabled` (ver `deploy/terraform/README.md`): EventBridge Scheduler ejecuta `ALTER TABLE ... SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'=...)`, luego `VACUUM` diario y `OPTIMIZE ... REWRITE DATA USING BIN_PACK` semanal.
+Implementada en Terraform detrás de `maintenance_enabled` (ver `deploy/terraform/README.md`): EventBridge Scheduler ejecuta `ALTER TABLE ... SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'=...)`, luego `VACUUM` diario y `OPTIMIZE ... REWRITE DATA USING BIN_PACK` también diario (activado por defecto desde 0.2.0).
 
 Por qué no hace falta tocar Rust: la retención se fija con `ALTER TABLE` después de que el Lambda crea la tabla. Verificado en AWS con una tabla creada por iceberg-rust: Athena aceptó la propiedad y la guardó en el metadata como `history.expire.max-snapshot-age-ms` (600000 para el test). Los commits de floe siguieron funcionando después.
 

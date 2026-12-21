@@ -102,15 +102,17 @@ Redriven objects go through the same ledger, so objects already committed are sk
 
 Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK` about 5 minutes after the DLQ is empty.
 
-## Maintenance (optional, `maintenance_enabled = true`)
+## Maintenance (`maintenance_enabled`, on by default)
 
-Off by default. When on, EventBridge Scheduler runs Athena statements through an Athena workgroup (engine v3, results under `athena-results/` in the warehouse bucket):
+On by default: without it a table keeps one small file per object and one more `metadata.json` per commit, so storage and query cost keep growing. EventBridge Scheduler runs Athena statements through an Athena workgroup (engine v3, results under `athena-results/` in the warehouse bucket):
 
 | Job | Default schedule (UTC) | Statement |
 |---|---|---|
 | `retention` | daily 03:00 | `ALTER TABLE floe.cloudtrail SET TBLPROPERTIES ('vacuum_max_snapshot_age_seconds'='<snapshot_retention_s>')` |
 | `vacuum` | daily 03:30 | `VACUUM floe.cloudtrail` (expires snapshots older than the retention, removes orphan files) |
-| `optimize` | Sunday 04:00 | `OPTIMIZE floe.cloudtrail REWRITE DATA USING BIN_PACK` |
+| `optimize` | daily 04:00 | `OPTIMIZE floe.cloudtrail REWRITE DATA USING BIN_PACK` |
+
+Keep `snapshot_retention_s` longer than you may take to redrive the DLQ: a retry looks for its earlier commit in the snapshots from before each `OPTIMIZE`, and `VACUUM` deletes them after the retention.
 
 Variables: `snapshot_retention_s` (default 432000 = 5 days), `retention_schedule`, `vacuum_schedule`, `optimize_schedule`. The scheduler role can only start queries on the maintenance workgroup and touch the table, the warehouse prefix and `athena-results/`.
 

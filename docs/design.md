@@ -449,7 +449,7 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 | El commit entró pero la respuesta se perdió y el reintento del SDK ve un conflicto | El segundo chequeo encuentra los archivos propios: ya referenciados |
 | Error ambiguo (5xx, timeout) | El lote falla, la entrada queda pendiente y la reentrega es un Resume |
 | `OPTIMIZE` entre la base y el commit | El chequeo recorre los snapshots desde el actual hasta la base y cuenta también las entradas borradas, así que ve el archivo aunque ya esté reescrito |
-| Crash entre commit y `complete`, después `OPTIMIZE` | El Resume cuenta las entradas borradas del snapshot actual. Cubre el caso hasta que otro `OPTIMIZE` descarte ese manifest |
+| Crash entre commit y `complete`, después uno o más `OPTIMIZE` | El Resume cuenta las entradas borradas del snapshot actual y lee también el snapshot de justo antes de cada reescritura posterior a su primer claim. Un append conserva todas las entradas, así que solo una reescritura puede sacar un archivo del snapshot actual. Cubre el caso mientras `VACUUM` conserve esos snapshots (5 días por defecto) |
 | Tabla borrada y recreada durante el lote | El UUID cambió: el lote falla, porque los archivos son de la tabla vieja, y la reentrega escribe en la nueva |
 | Tabla en formato v1 | No tiene números de secuencia: siempre el chequeo completo |
 
@@ -465,7 +465,7 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 - **Objetos de menos de una hora:** quedan para la próxima corrida. Si la cola viene más atrasada que eso, se manda un aviso repetido y el ledger lo descarta.
 - **Sin entrada no siempre es "no está en la tabla"** (ledger perdido, 0.1.0). El aviso lleva `floeCheckTable: true` y el handler busca el nombre determinístico del Parquet en todos los manifests de la base, una vez por lote y antes del primer claim. Si está, completa el ledger sin leer ni escribir nada. Si no está, sigue como un objeto nuevo: cualquier commit posterior a la base lo ve el chequeo de §8.8.
 - **Por qué no se lo trata como un Resume:** el Resume reescribe el Parquet en el mismo path antes de chequear. Con un claim nuevo `ingested_at` es otro, así que pisaría con otros bytes un archivo que la tabla ya referencia. Además el objeto se bajaría y parsearía para nada.
-- **Las entradas borradas cuentan como presentes:** `OPTIMIZE` movió esas filas a otro archivo. También evita que vuelvan filas borradas a propósito. El rastro dura hasta el segundo `OPTIMIZE` (§8.8).
+- **Las entradas borradas cuentan como presentes:** `OPTIMIZE` movió esas filas a otro archivo. También evita que vuelvan filas borradas a propósito. Si el nombre no aparece en el snapshot actual, se busca también en el snapshot previo a cada reescritura que la tabla conserve (§8.8).
 - **Fallar fuerte:** un error de listado, de ledger o de envío, o una ventana que no entra en el timeout, hace fallar la invocación. Como eso no deja mensajes en la DLQ, hay una alarma sobre los errores de la Lambda.
 - **Campo desconocido para S3:** un aviso común no lo trae, y cualquier valor distinto de `true` se ignora, así que no puede romper un aviso real.
 

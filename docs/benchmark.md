@@ -4,6 +4,8 @@ Ephemeral runs in one account (us-east-2). All resources were created by `deploy
 `name_prefix=floe-bench-`, `purpose=floe-bench`, and destroyed afterwards (see "Teardown").
 Two rounds: **before** (one Iceberg commit per object, up to 10 Lambdas) and **after** (one
 commit per SQS batch, 2 Lambdas, batches of up to 100; commit `302f961`, see `docs/design.md` §8.6b).
+On 20 Dec a third set measured the 0.2.0 performance changes on 5,000 objects: about 1,000 objects/min and
+0.028 GB-s per object at 512 MB, against 370 and 0.088 before (next section but one).
 
 ## Headline
 
@@ -14,10 +16,48 @@ commit per SQS batch, 2 Lambdas, batches of up to 100; commit `302f961`, see `do
 | 5,000 objects | not run | | **323** | **5,000 / 0** | 58 commits, 2 conflicts |
 
 - **After:** every object of 6,100 committed exactly once. Athena `count(*)` = `count(distinct event_id)` = 4,546,351 = generator total. Per object, 6,100 of 6,100 have exactly their expected rows.
-- **Cost after:** Lambda compute fell from 10.6 to about 0.1 GB-s per object; requests now dominate. See [Cost](#cost): about $8.7 per million objects in batches of 100, about $34 per million at one object per commit.
+- **Cost after:** Lambda compute fell from 10.6 to about 0.1 GB-s per object; requests now dominate. See [Cost](#cost): about $7.8 per million objects in batches of 100 with the 0.2.0 code ($8.7 with this round's), about $34 per million at one object per commit.
 - No Lambda errors, no throttles, no failed records, DLQ empty, peak concurrency 2 (the cap).
 
 **Why it worked:** before, each object was one compare-and-swap on the table pointer, with 10 writers racing. After, a batch of up to 100 objects is one `fast_append`, and only two writers exist. Conflicts went from 693 failed records to 3 retried-and-succeeded commits in 6,100 objects.
+
+## 0.2.0 performance changes: same 5,000 objects, before and after (20 Dec 2026)
+
+One ephemeral stack (`floe-bench-`, us-east-2, destroyed afterwards), `batch_size=100`, batch window 30 s,
+`maximum_concurrency=2`. The 5,000 objects were generated once (`gen_cloudtrail.py --small 4900
+--large 100 --seed 11`: 736.8 MB gz, 6,036,436 events) and uploaded once. Each round empties the table, the
+warehouse and the ledger, swaps the Lambda code or memory, fills the queue with `floe backfill` while the
+event source mapping is off, then turns it on. Time is from the first invocation's start to the last one's
+end, from the `REPORT` lines. Script: `round.sh`, kept outside the repository with the stack's state.
+
+| Round | Code | Memory | Objects/min | Wall time | GB-s per object | Commit p50 / max | Conflicts | Max memory used | Parquet on S3 |
+|---|---|---|---|---|---|---|---|---|---|
+| before | `1e09139` (before the changes) | 512 MB | 370 | 810 s | 0.0883 | 442 / 979 ms | 1 | 473 MB | 846 MB |
+| after | `ce9a30f` | 512 MB | **1,004** | 299 s | **0.0267** | 421 / 982 ms | 1 | 288 MB | 479 MB |
+| after, repeated | `ce9a30f` | 512 MB | 967 | 310 s | 0.0289 | 426 / 995 ms | 2 | 289 MB | 479 MB |
+| after | `ce9a30f` | 1,024 MB | 1,458 | 206 s | 0.0314 | 383 / 841 ms | 5 | 365 MB | 480 MB |
+| after | `ce9a30f` | 1,769 MB | 1,871 | 160 s | 0.0417 | 393 / 851 ms | 16 | 435 MB | 482 MB |
+| after, thin LTO | `ce9a30f` + `lto = "thin"` | 512 MB | 892 | 336 s | 0.0316 | 463 / 851 ms | 1 | 290 MB | 479 MB |
+
+- Every round: Athena `count(*)` = `count(distinct event_id)` = 6,036,436, and the queue drained.
+- The two runs of the same code differ by 4% in throughput and 8% in GB-s per object. That is the noise
+  of one run here. Thin LTO is outside it, and slower, so it was not kept.
+- Every round but the thin LTO one had one failed cold start (`AlreadyExistsException`: two Lambdas creating the new table at
+  once; Lambda retried it). Fixed afterwards in `8866a1a`, not re-run.
+- 512 MB stays the default: the cheapest per object. More memory buys speed at a higher cost per object.
+- Where the time went before, per object on a laptop core (`examples/object_cost.rs`): parsing took 80%.
+  The new parser is 3.7 times faster on a 50 KB object and 2.4 times on a 72 MB one, and the peak memory
+  of the 72 MB one fell from 330 to 188 MB. The rest comes from running the objects of a batch
+  concurrently: at 512 MB a Lambda has a fraction of a vCPU, and each object waits on S3 and DynamoDB.
+- Not measured here: bursts of 100 and 1,000 objects, the code from `8866a1a` on, and Firehose on the same data.
+
+### Compressed table metadata (same stack)
+
+On the 6-million-row table, a commit by hand added `write.metadata.compression-codec=gzip` (Athena refuses
+to set that property). Then: Athena `count(*)`; a floe commit of 3 new objects; `OPTIMIZE`; `VACUUM` with a
+60 s retention; another floe commit of 3 objects; `count(*)`. All succeeded, the counts were exact
+(6,036,436, then 6,037,630, then 6,038,795, all distinct), and every new `metadata.json` was gzip.
+Size of one version: 48 KB plain, 8 KB gzip; 3.3 KB after `VACUUM`.
 
 ## After: raw numbers (one commit per batch)
 
@@ -116,7 +156,7 @@ List prices, us-east-2: Lambda arm64 $0.0000133334/GB-s and $0.20/M requests; SQ
 | | Catalog | 4 Glue requests (2 measured as table loads, 2 read from the code) | 4.00 |
 | | Receive, delete, invocation | 2 SQS requests per 10 objects (assumed) and 1 Lambda request | 1.00 and up |
 | Lambda time | One object alone | 750 ms billed (measured live, small table), 512 MB assumed | 5.00 |
-| | Each object in a batch of 100 | 0.097 GB-s (measured above) | 1.29 |
+| | Each object in a batch of 100 | 0.028 GB-s (measured above, 0.2.0; 0.097 before) | 0.37 |
 | Idle | Event source mapping | about 380 empty receives per hour (measured) | $0.11 per month each |
 
 `python3 -I bench/cost_model.py` adds them up:
@@ -125,13 +165,13 @@ List prices, us-east-2: Lambda arm64 $0.0000133334/GB-s and $0.20/M requests; SQ
 |---|---|---|---|
 | 288 | 1 | 33.7 | 0.40 |
 | 2,880 | 1 | 33.7 | 3.02 |
-| 28,800 | 10 | 10.9 | 9.51 |
-| 288,000 | 100 | 8.7 | 75.01 |
+| 28,800 | 10 | 10.0 | 8.79 |
+| 288,000 | 100 | 7.8 | 67.14 |
 
 - **There is no single cost per GB.** Almost everything is charged per object or per commit, so it depends mostly on the size of the objects. At one object per commit: $0.67 per raw GB with 50 KB of JSON per object, $0.067 with 500 KB, $0.024 with the 1,393 KB average of this benchmark. The same arithmetic holds Lambda time constant, so it is low for large objects. Security Lake's list price is $0.785 per GB (`docs/design.md` §2): with objects under about 45 KB raw, one per commit, floe is not cheaper.
 - Objects per commit assume that objects arrive evenly and the default 30 s batch window. A longer `batch_window_s` (up to 300) means fewer commits and more delay.
 - What the 0.2.0 changes remove, for a new table with 288 one-object commits a day and manifests never merged: 37 million manifest GETs in the first month, **$14.93**, growing every month; $0.11 of idle polling of the backfill mapping; $1.50 of custom metrics (5 metrics at $0.30, if the account already uses its 10 free ones).
-- Storage adds about $0.03 per month of data for 288 objects a day of this benchmark's average size (143.6 KB gz), cumulative.
+- Storage adds about $0.02 per month of data (zstd Parquet, 0.2.0) for 288 objects a day of this benchmark's average size (143.6 KB gz), cumulative.
 - The daily reconcile, when nothing was missed, is computed and not measured: $0.003 per month at 288 objects a day, $0.02 at 2,880, $0.21 at 28,800 and $2.1 at 288,000 (LIST calls, half a DynamoDB read unit per object checked, Lambda time assumed). Its alarm is $0.10 per month after 10 free alarms.
 - Not included: Athena, compaction, CloudWatch Logs ingestion, the DLQ alarm ($0.10 per month after 10 free alarms), free tiers, data transfer. SQS and Glue each have 1M free requests per month, which covers the idle polling and a small account's catalog calls.
 
