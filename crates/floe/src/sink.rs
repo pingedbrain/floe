@@ -43,7 +43,9 @@ const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// `ConcurrentModificationException` = `CatalogCommitConflicts`) with exponential backoff. Library
 /// defaults are 4 retries / 30 min total, which is too few retries for bursts and longer than a
 /// Lambda can wait.
-const COMMIT_RETRY_PROPS: [(&str, &str); 4] = [
+const COMMIT_RETRY_PROPS: [(&str, &str); 5] = [
+    // Each commit writes the whole table metadata again; gzip makes it about 6 times smaller.
+    ("write.metadata.compression-codec", "gzip"),
     ("commit.retry.num-retries", "10"),
     ("commit.retry.min-wait-ms", "100"),
     ("commit.retry.max-wait-ms", "10000"),
