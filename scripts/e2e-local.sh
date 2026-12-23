@@ -28,7 +28,8 @@ trap 'rm -f "$out"' EXIT
 "${CARGO[@]}" test -p floe --features test-hooks --test e2e_local --test backfill_local --test reconcile_local -- --ignored --nocapture --test-threads=1 | tee "$out"
 
 # Each E2E dataset prints: E2E_VERIFY namespace=<ns> table=<t> rows=<n> data_files=<f>
-grep -oP '^E2E_VERIFY \K.*' "$out" | while read -r line; do
+# Not always at the start of a line: libtest prints "test <name> ... " before it.
+grep -oP 'E2E_VERIFY \K.*' "$out" | while read -r line; do
   eval "$(echo "$line" | tr ' ' '\n' | sed -E 's/^([a-z_]+)=(.*)$/\1="\2"/')"
   echo "verify.py namespace=$namespace table=$table rows=$rows data_files=$data_files"
   uv run --no-project --with 'pyiceberg[pyarrow,s3fs]' python -I crates/floe/tests/verify.py \
