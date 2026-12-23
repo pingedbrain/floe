@@ -78,7 +78,7 @@ EventBridge Scheduler invokes the ingest Lambda once a day. It lists the deliver
 | Variable | Default | Turn it on |
 |---|---|---|
 | `batch_window_s` | `30` | Raise it, up to `300`, if events can arrive up to 5 minutes later. Fewer commits when more than one object arrives in the window. The queue's visibility timeout follows it. |
-| `merge_objects_below_kb` | `0` (off) | With many small objects per batch (several accounts and regions, a backfill): the ones up to this size share one Parquet file per event day. `512` is a reasonable start. It saves nothing with one object per batch. Not run in AWS yet. See "Configure it to pay less" in the root README. |
+| `merge_objects_below_kb` | `0` (off) | With many small objects per batch (several accounts and regions, a backfill): the ones up to this size share one Parquet file per event day. `512` is a reasonable start. It saves nothing with one object per batch. Measured in AWS. See "Configure it to pay less" in the root README. |
 | `backfill_enabled` | `false` | While you run `floe backfill`. |
 | `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 7 (one per metric name and reason, with reconcile on). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
 | `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, and looks for the source keys in the data files of those days, so turn it off afterwards. |
@@ -100,7 +100,7 @@ aws sqs list-message-move-tasks --source-arn "$DLQ_ARN"   # check status
 
 Redriven objects go through the same ledger, so objects already committed are skipped as duplicates.
 
-**Overwrite then redrive: fixed, tested locally, not re-run in AWS.** Found in the ephemeral run: the ledger key was built from the S3 sequencer, so the old message and the overwrite had different entries, and the Parquet name includes the notified ETag. Before the fix, overwriting a failed key with a valid object and then redriving the original message ingested the content twice, because the GET read the new content. Now the object GET is conditional: `If-Match` with the notified ETag (quoted, as HTTP requires; no condition when the ETag is empty). If the key was overwritten, the GET returns 412, the old message is acked as `superseded` (no data file, no commit, counted under `DuplicateObjects` with reason `superseded`), and the overwrite's own notification ingests the new content. Other GET errors still fail and are retried as before. Details in the Limits section of the root README.
+**Overwrite then redrive: fixed, and re-run in AWS on 2026-12-19.** Found in the ephemeral run: the ledger key was built from the S3 sequencer, so the old message and the overwrite had different entries, and the Parquet name includes the notified ETag. Before the fix, overwriting a failed key with a valid object and then redriving the original message ingested the content twice, because the GET read the new content. Now the object GET is conditional: `If-Match` with the notified ETag (quoted, as HTTP requires; no condition when the ETag is empty). If the key was overwritten, the GET returns 412, the old message is acked as `superseded` (no data file, no commit, counted under `DuplicateObjects` with reason `superseded`), and the overwrite's own notification ingests the new content. Other GET errors still fail and are retried as before. Details in the Limits section of the root README.
 
 Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK` about 5 minutes after the DLQ is empty.
 
@@ -132,7 +132,7 @@ aws glue delete-table --database-name floe --name cloudtrail || true
 terraform destroy -var create_trail=true
 ```
 
-Buckets keep their objects unless `force_destroy` is true (default false). `destroy` fails on a non-empty bucket: empty it first, or pass `-var force_destroy=true` on a throwaway stack. An existing source bucket is never destroyed. Verify nothing is left:
+Buckets keep their objects unless `force_destroy` is true (default false). `destroy` fails on a non-empty bucket: empty it first or, on a throwaway stack, run `terraform apply` with `-var force_destroy=true` before the `destroy`. Passing it only to `destroy` does nothing: Terraform uses the value from the last apply. An existing source bucket is never destroyed. Verify nothing is left:
 
 ```bash
 aws resourcegroupstaggingapi get-resources --tag-filters Key=purpose,Values=floe --query 'ResourceTagMappingList[].ResourceARN'

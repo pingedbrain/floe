@@ -1,6 +1,6 @@
 # Compactación de archivos chicos
 
-Estado: documentado, no implementado (TODO 11). floe no compacta: esto explica cómo hacerlo con lo que AWS y Iceberg ya dan.
+Estado: la Lambda no compacta. Desde 0.2.0, Terraform programa `OPTIMIZE` y `VACUUM` de Athena una vez por día (`maintenance_enabled`). Esto explica por qué y cómo hacerlo a mano.
 
 ## Por qué aparecen archivos chicos
 

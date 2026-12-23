@@ -66,7 +66,7 @@ What is in the code today:
 - `bench/`: synthetic CloudTrail generator and the benchmark runner (see `docs/benchmark.md`).
 - `examples/queries.sql`: Athena queries.
 
-Design decisions and their reasons are in `docs/design.md`; compaction (not implemented) is in `docs/compaction.md`.
+Design decisions and their reasons are in `docs/design.md`; compaction, which Athena runs once a day, is in `docs/compaction.md`.
 
 ### Table
 
@@ -111,8 +111,8 @@ terraform apply -var create_trail=true
 `create_trail=true` makes one single-region trail for management events into the bucket floe
 created. Full variable list and the destroy procedure are in
 [`deploy/terraform/README.md`](deploy/terraform/README.md). Buckets keep their objects unless
-`force_destroy` is true (default false), so empty them or pass `-var force_destroy=true` on a
-throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
+`force_destroy` is true (default false), so empty them or, on a throwaway stack,
+apply with `-var force_destroy=true` before the destroy. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
 creates it, not Terraform).
 
 ### Check that it works
@@ -301,8 +301,11 @@ the batch is under the limit:
   with 512 MB), and starts another file after that.
 - Turn it on after the new version is deployed, not in the same apply. Before going back to a version
   without this option, set it to 0 and let the queue and the DLQ empty.
-- Sharing files is tested locally, including crashes and concurrent Lambdas, and has **not been run in AWS
-  yet**. How it avoids losing or repeating events is in [`docs/design.md`](docs/design.md) §8.10.
+- Measured in AWS (2026-12-23, two loads of 2,000 generated objects of 2 to 10 KB, about 95 per commit):
+  2,000 Parquet files became 21, 49.1 MB became 6.1 MB, and Lambda compute per object went from 0.0076 to
+  0.0053 GB-s. Every event once in both. Generated events repeat more than real ones, so expect less
+  compression. Crashes and concurrent Lambdas are tested locally only.
+  How it avoids losing or repeating events is in [`docs/design.md`](docs/design.md) §8.10.
 
 ## Development
 
