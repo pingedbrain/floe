@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 use futures::stream::{self, StreamExt};
 use iceberg::table::Table;
 
-use crate::process::{Deps, DupReason, Outcome, Prepared, complete_known, prepare_object};
-use crate::sink::{BatchCommit, SinkError, referenced_names};
+use crate::process::{
+    Deps, DupReason, IN_FLIGHT, Member, Outcome, Prepared, complete_known, prepare_merged,
+    prepare_object,
+};
+use crate::sink::{FileSet, Found, ingested_keys, referenced_names};
 use crate::{ledger_pk, parquet_name};
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +40,8 @@ pub struct Object {
     pub key: String,
     #[serde(rename = "eTag")]
     pub etag: String,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 /// EventBridge "Object Created" detail. Unlike S3 notifications, its key is not URL-encoded.
@@ -50,6 +55,8 @@ pub struct EventBridgeDetail {
 pub struct EventBridgeObject {
     pub key: String,
     pub etag: String,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 /// Field that reconcile adds next to `Records`. S3 never sends it. It only adds a check, and any value
@@ -77,6 +84,8 @@ pub struct ObjectRef {
     pub bucket: String,
     pub key: String,
     pub etag: String,
+    /// Bytes, compressed, when the notification says it.
+    pub size: Option<u64>,
     /// Look for the object in the table before ingesting it (reconcile).
     pub check_table: bool,
 }
@@ -103,6 +112,7 @@ pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
             bucket: detail.bucket.name,
             key: detail.object.key,
             etag: detail.object.etag,
+            size: detail.object.size,
             check_table: false,
         }]));
     }
@@ -115,6 +125,7 @@ pub fn plan(body: &str) -> Result<Plan, serde_json::Error> {
                     bucket: r.s3.bucket.name,
                     key: decode_key(&r.s3.object.key),
                     etag: r.s3.object.etag,
+                    size: r.s3.object.size,
                     check_table,
                 })
                 .collect(),
@@ -172,9 +183,6 @@ pub async fn handle_counted(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, 
     (response, counts)
 }
 
-/// Objects of a batch in flight at the same time. Most of the time of a small object is waiting for
-/// S3 and DynamoDB. How many are unzipped at once is limited by memory instead (`Deps::memory`).
-const IN_FLIGHT: usize = 16;
 /// A commit that starts this soon after the batch loaded the table goes against that same version.
 /// Anyone who committed in between makes it conflict, and the retry loads the table.
 const FRESH: Duration = Duration::from_secs(2);
@@ -185,27 +193,25 @@ struct Job {
     messages: Vec<usize>,
 }
 
-/// An object written by this batch, waiting for the batch commit.
+/// Files written by this batch, waiting for the batch commit, and the jobs whose rows they hold: one,
+/// or several small ones that share them.
 struct Pending {
-    messages: Vec<usize>,
-    pk: String,
-    files: Vec<String>,
+    jobs: Vec<usize>,
+    set: FileSet,
+    merged: bool,
 }
 
 /// Claims, reads and writes one object, or completes it when reconcile's table check found it.
 async fn prepare(
     deps: &Deps,
     table: &Table,
-    known: &Result<HashSet<String>, SinkError>,
+    known: &Result<HashSet<String>, String>,
     object: &ObjectRef,
 ) -> Result<Prepared, String> {
     let ObjectRef {
-        bucket,
-        key,
-        etag,
-        check_table,
+        bucket, key, etag, ..
     } = object;
-    if *check_table {
+    if looked_up(deps, object) {
         let known = known.as_ref().map_err(|e| format!("table check: {e}"))?;
         if known.contains(&parquet_name(bucket, key, etag)) {
             let done = complete_known(deps, bucket, key, etag).await;
@@ -286,6 +292,67 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
     (response, counts, stats)
 }
 
+/// Whether to look for the object in the table before ingesting it.
+fn looked_up(deps: &Deps, object: &ObjectRef) -> bool {
+    object.check_table || deps.full_check
+}
+
+/// Of the objects that ask for it, the ones that the table already has, as Parquet names.
+///
+/// Reconcile's are looked up by the name of their own data file, removed ones included. If that says
+/// nothing, and for every object under the forced check, by their rows: those also tell after
+/// `OPTIMIZE`, and for objects that shared a file. The rows carry the key and not the ETag, so they
+/// only count when they were ingested after the object's current content was written.
+async fn known_objects(deps: &Deps, base: &Table, jobs: &[Job]) -> Result<HashSet<String>, String> {
+    let name = |o: &ObjectRef| parquet_name(&o.bucket, &o.key, &o.etag);
+    let asked = || jobs.iter().map(|j| &j.object);
+    let marked: HashSet<String> = asked().filter(|o| o.check_table).map(name).collect();
+    let mut known = HashSet::new();
+    if !marked.is_empty() {
+        let found = referenced_names(base, &marked).await;
+        known = found.map_err(|e| e.to_string())?;
+    }
+    let left: Vec<&ObjectRef> = asked()
+        .filter(|o| looked_up(deps, o) && !known.contains(&name(o)))
+        .collect();
+    let keys: Vec<&str> = left.iter().map(|o| o.key.as_str()).collect();
+    let ingested = ingested_keys(base, &keys).await;
+    let ingested = ingested.map_err(|e| e.to_string())?;
+    for object in left {
+        let Some(&at_us) = ingested.get(&object.key) else {
+            continue;
+        };
+        let head = deps.s3.head_object().bucket(&object.bucket);
+        let written = match head.key(&object.key).send().await {
+            Ok(head) => head.last_modified().map(|t| t.secs()),
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => None,
+            Err(e) => return Err(format!("head {}: {e}", object.key)),
+        };
+        // Gone, so there is nothing else to ingest, or not written again since those rows.
+        if written.is_none_or(|s| s <= at_us / 1_000_000) {
+            known.insert(name(object));
+        }
+    }
+    Ok(known)
+}
+
+/// Fills groups in order, up to `total` bytes each. `sizes` are (job, bytes).
+fn groups(sizes: impl Iterator<Item = (usize, u64)>, total: u64) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut left = 0;
+    for (job, size) in sizes {
+        match groups.last_mut() {
+            Some(group) if size <= left => group.push(job),
+            _ => {
+                groups.push(vec![job]);
+                left = total;
+            }
+        }
+        left = left.saturating_sub(size);
+    }
+    groups
+}
+
 /// Prepares every object and commits the written ones together. All objects are attempted, even
 /// after one fails. A message fails if any of its objects did.
 async fn ingest(
@@ -296,130 +363,187 @@ async fn ingest(
     failed: &mut [bool],
     counts: &mut Vec<Count>,
 ) -> Option<CommitStats> {
-    // Objects that ask for it are looked up in the whole table, in one pass for the batch. This is
-    // also before the first claim and against `base`, so the commit only has to look at what was
-    // committed since, as for any new object.
-    let names: HashSet<String> = jobs
-        .iter()
-        .map(|j| &j.object)
-        .filter(|o| o.check_table)
-        .map(|o| parquet_name(&o.bucket, &o.key, &o.etag))
-        .collect();
-    let known = if names.is_empty() {
-        Ok(HashSet::new())
-    } else {
-        referenced_names(base, &names).await
-    };
+    // This is also before the first claim and against `base`, so the commit only has to look at what
+    // was committed since, as for any new object.
+    let known = known_objects(deps, base, &jobs).await;
 
-    let work: Vec<_> = jobs
-        .iter()
-        .map(|job| prepare(deps, base, &known, &job.object))
-        .collect();
-    let done: Vec<_> = stream::iter(work).buffered(IN_FLIGHT).collect().await;
+    let small = |job: &Job| {
+        let o = &job.object;
+        let size = o.size.filter(|&s| s > 0 && s <= deps.merge_below)?;
+        let new = match &known {
+            Ok(known) => !known.contains(&parquet_name(&o.bucket, &o.key, &o.etag)),
+            Err(_) => !looked_up(deps, o),
+        };
+        new.then_some(size)
+    };
+    let sizes = jobs.iter().enumerate();
+    let sizes = sizes.filter_map(|(i, job)| Some((i, small(job)?)));
+    let mut groups = groups(sizes, deps.merge_total());
+    groups.retain(|g| g.len() > 1);
+    let grouped: HashSet<usize> = groups.iter().flatten().copied().collect();
+    let mut alone: Vec<usize> = (0..jobs.len()).filter(|i| !grouped.contains(i)).collect();
 
     let mut pending: Vec<Pending> = Vec::new();
-    let mut files = Vec::new();
-    let mut resumed_files = HashMap::new();
-    for (job, result) in jobs.into_iter().zip(done) {
-        match result {
-            Ok(Prepared::Done(Outcome::Duplicate(reason))) => counts.push(Count {
-                name: "DuplicateObjects",
-                reason: reason.as_str(),
-            }),
-            Ok(Prepared::Done(Outcome::Ingested { .. })) => {}
-            Ok(Prepared::Written {
-                pk,
-                files: f,
-                resumed,
-                ..
-            }) => {
-                let paths: Vec<String> = f.iter().map(|d| d.file_path().into()).collect();
-                if let Some(claimed_ms) = resumed {
-                    resumed_files.extend(paths.iter().map(|p| (p.clone(), claimed_ms)));
-                }
-                pending.push(Pending {
-                    messages: job.messages,
-                    pk,
-                    files: paths,
-                });
-                files.extend(f);
-            }
+    let work: Vec<_> = groups
+        .iter()
+        .map(|group| async {
+            let objects: Vec<_> = group.iter().map(|&i| &jobs[i].object).collect();
+            prepare_merged(deps, base, &objects).await
+        })
+        .collect();
+    let done: Vec<_> = stream::iter(work).buffered(IN_FLIGHT).collect().await;
+    for (group, result) in groups.into_iter().zip(done) {
+        let (members, set) = match result {
+            Ok(out) => out,
             Err(e) => {
-                eprintln!("failed {}: {e}", job.object.key);
-                for i in job.messages {
-                    failed[i] = true;
+                eprintln!("{} objects go in a file each: {e}", group.len());
+                alone.extend(group);
+                continue;
+            }
+        };
+        let mut merged = Vec::new();
+        for (i, member) in group.into_iter().zip(members) {
+            match member {
+                Member::Merged => merged.push(i),
+                Member::Alone => alone.push(i),
+                Member::Done(outcome) => count(outcome, counts),
+            }
+        }
+        if !merged.is_empty() {
+            pending.push(Pending {
+                jobs: merged,
+                set,
+                merged: true,
+            });
+        }
+    }
+
+    // Once, and once more if an object of a shared file turns out to be in the table by itself.
+    let mut stats: Option<CommitStats> = None;
+    loop {
+        alone.sort_unstable();
+        let work: Vec<_> = alone
+            .iter()
+            .map(|&i| prepare(deps, base, &known, &jobs[i].object))
+            .collect();
+        let done: Vec<_> = stream::iter(work).buffered(IN_FLIGHT).collect().await;
+        for (i, result) in alone.drain(..).zip(done) {
+            match result {
+                Ok(Prepared::Done(outcome)) => count(outcome, counts),
+                Ok(Prepared::Written { set, .. }) => pending.push(Pending {
+                    jobs: vec![i],
+                    set,
+                    merged: false,
+                }),
+                Err(e) => {
+                    eprintln!("failed {}: {e}", jobs[i].object.key);
+                    fail(&jobs[i], failed);
                 }
             }
         }
+        if pending.is_empty() {
+            return stats;
+        }
+        let fresh = stats.is_none() && loaded.elapsed() < FRESH;
+        let stats = stats.get_or_insert_default();
+        let round = std::mem::take(&mut pending);
+        alone = commit_pending(deps, base, fresh, round, &jobs, failed, counts, stats).await;
+        if alone.is_empty() {
+            return Some(*stats);
+        }
     }
-    if pending.is_empty() {
-        return None;
-    }
-    let fresh = loaded.elapsed() < FRESH;
-    let commit = deps.sink.commit_batch(base, fresh, files, &resumed_files);
-    Some(commit_pending(deps, commit, &pending, failed, counts).await)
 }
 
-/// One `fast_append` for every pending object, then `complete` each. A commit error fails
-/// every message with a pending object; the ledger stays pending and the replay is idempotent.
+fn count(outcome: Outcome, counts: &mut Vec<Count>) {
+    if let Outcome::Duplicate(reason) = outcome {
+        counts.push(Count {
+            name: "DuplicateObjects",
+            reason: reason.as_str(),
+        });
+    }
+}
+
+fn fail(job: &Job, failed: &mut [bool]) {
+    for &i in &job.messages {
+        failed[i] = true;
+    }
+}
+
+/// One `fast_append` for everything pending, then `complete` each object. A commit error fails every
+/// message with a pending object; the ledger stays pending and the replay is idempotent.
+///
+/// Returns the jobs to prepare again alone: the ones of a shared file that could not be added because
+/// another attempt had committed one of its objects.
+#[allow(clippy::too_many_arguments)]
 async fn commit_pending(
     deps: &Deps,
-    commit: impl Future<Output = Result<BatchCommit, SinkError>>,
-    pending: &[Pending],
+    base: &Table,
+    fresh: bool,
+    pending: Vec<Pending>,
+    jobs: &[Job],
     failed: &mut [bool],
     counts: &mut Vec<Count>,
-) -> CommitStats {
-    let mut stats = CommitStats {
-        objects: pending.len(),
-        ..Default::default()
-    };
+    stats: &mut CommitStats,
+) -> Vec<usize> {
+    let (sets, owners): (Vec<FileSet>, Vec<_>) = pending
+        .into_iter()
+        .map(|p| (p.set, (p.jobs, p.merged)))
+        .unzip();
     let started = Instant::now();
     let result = if deps.fault_before_commit() {
         Err("injected fault: before commit".to_string())
     } else {
-        commit.await.map_err(|e| e.to_string())
+        let commit = deps.sink.commit_batch(base, fresh, &sets).await;
+        commit.map_err(|e| e.to_string())
     };
-    stats.commit_ms = started.elapsed().as_millis();
+    stats.commit_ms += started.elapsed().as_millis();
     let batch = match result {
         Ok(b) => b,
         Err(e) => {
             eprintln!("batch commit failed: {e}");
             stats.failed = true;
-            for &i in pending.iter().flat_map(|p| &p.messages) {
-                failed[i] = true;
+            for i in owners.into_iter().flat_map(|(jobs, _)| jobs) {
+                stats.objects += 1;
+                fail(&jobs[i], failed);
             }
-            return stats;
+            return Vec::new();
         }
     };
-    stats.attempts = batch.attempts;
-    stats.conflicts = batch.conflicts;
-    let completes: Vec<_> = pending
+    stats.attempts += batch.attempts;
+    stats.conflicts += batch.conflicts;
+
+    let mut again = Vec::new();
+    let mut done = Vec::new();
+    for ((members, merged), found) in owners.into_iter().zip(batch.found) {
+        if merged && found == Some(Found::Other) {
+            again.extend(members);
+        } else {
+            done.extend(members.into_iter().map(|i| (i, found.is_some())));
+        }
+    }
+    stats.objects += done.len();
+    let completes: Vec<_> = done
         .iter()
-        .map(|p| async {
+        .map(|&(i, _)| async move {
             if deps.fault_after_commit() {
                 return Err("injected fault: after commit".to_string());
             }
-            let done = deps.ledger.complete(&p.pk).await;
+            let o = &jobs[i].object;
+            let pk = ledger_pk(&o.bucket, &o.key, &o.etag);
+            let done = deps.ledger.complete(&pk).await;
             done.map_err(|e| format!("ledger complete failed: {e}"))
         })
         .collect();
     let completed: Vec<_> = stream::iter(completes).buffered(IN_FLIGHT).collect().await;
-    for (p, done) in pending.iter().zip(completed) {
-        if let Err(e) = done {
+    for ((i, already), result) in done.into_iter().zip(completed) {
+        if let Err(e) = result {
             eprintln!("{e}");
-            for &i in &p.messages {
-                failed[i] = true;
-            }
-            continue;
-        }
-        if p.files.iter().all(|f| batch.already_referenced.contains(f)) {
-            counts.push(Count {
-                name: "DuplicateObjects",
-                reason: DupReason::AlreadyReferenced.as_str(),
-            });
+            fail(&jobs[i], failed);
+        } else if already {
+            count(Outcome::Duplicate(DupReason::AlreadyReferenced), counts);
         }
     }
-    stats
+    again
 }
 
 /// Metric label for a skipped key; None for keys that are ingested.
@@ -455,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn groups_are_filled_in_order_up_to_the_total() {
+        let of = |sizes: &[u64]| groups(sizes.iter().copied().enumerate(), 10);
+        assert_eq!(of(&[]), Vec::<Vec<usize>>::new());
+        assert_eq!(of(&[4, 6, 1]), vec![vec![0, 1], vec![2]]);
+        assert_eq!(of(&[11, 1, 9]), vec![vec![0], vec![1, 2]]);
+    }
+
+    #[test]
+    fn the_size_is_taken_from_both_kinds_of_notification() {
+        let s3 = RECORD_BODY.replace(r#""eTag":"e1""#, r#""eTag":"e1","size":1234"#);
+        let bridge = eventbridge_body_with_key("AWSLogs/1/x.json.gz")
+            .replace(r#""etag":"e1""#, r#""etag":"e1","size":1234"#);
+        for body in [s3, bridge] {
+            let Ok(Plan::Objects(objects)) = plan(&body) else {
+                panic!("expected objects");
+            };
+            assert_eq!(objects[0].size, Some(1234), "{body}");
+        }
+    }
+
+    #[test]
     fn invalid_json_is_a_message_failure() {
         assert!(plan("{not json").is_err());
     }
@@ -475,6 +620,7 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/CloudTrail/x.json.gz".into(),
                 etag: "e1".into(),
+                size: None,
                 check_table: false,
             }]
         );
@@ -536,6 +682,7 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/x.json.gz".into(),
                 etag: "e1".into(),
+                size: None,
                 check_table: false,
             }]
         );

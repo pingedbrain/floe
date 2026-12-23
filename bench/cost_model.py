@@ -45,8 +45,9 @@ OLD_LOADS = 2            # [m] more table loads per one-object commit (4 instead
 OLD_LIST_GET = 1         # [m] the manifest list was read twice
 
 
-def per_object():
-    return OBJ_WRU * WRU + OBJ_PUT * S3_PUT + OBJ_GET * S3_GET + OBJ_SQS * SQS_REQ
+def per_object(sharing=1):
+    """`sharing`: objects per Parquet file (merge_objects_below_kb), 1 by default."""
+    return OBJ_WRU * WRU + OBJ_PUT * S3_PUT / sharing + OBJ_GET * S3_GET + OBJ_SQS * SQS_REQ
 
 
 def per_commit(n):
@@ -55,8 +56,9 @@ def per_commit(n):
     return COMMIT_PUT * S3_PUT + COMMIT_GET * S3_GET + COMMIT_GLUE * GLUE_REQ + sqs + LAMBDA_REQ
 
 
-def total_per_object(n):
-    return per_object() + per_commit(n) / n + (GBS_ALONE + (n - 1) * GBS_IN_100) / n * GBS
+def total_per_object(n, merged=False):
+    """[a] Lambda time does not change with `merged`."""
+    return per_object(n if merged else 1) + per_commit(n) / n + (GBS_ALONE + (n - 1) * GBS_IN_100) / n * GBS
 
 
 def reconcile_month(day):
@@ -79,6 +81,13 @@ def main():
     for day, n in [(288, 1), (2880, 1), (28800, 10), (288000, 100)]:
         cost = total_per_object(n)
         print(f"| {day:,} | {n} | {cost * M:.1f} | {day * 30 * cost + idle:.2f} |")
+
+    print("\nmerge_objects_below_kb, when every object of the batch is below it (computed, not measured):\n")
+    print("| Objects per commit | A Parquet each | One shared Parquet | Saved |")
+    print("|---|---|---|---|")
+    for n in (1, 2, 10, 100):
+        each, shared = total_per_object(n) * M, total_per_object(n, merged=True) * M
+        print(f"| {n} | {each:.1f} | {shared:.1f} | {1 - shared / each:.0%} |")
 
     print("\nDaily reconcile, nothing missed (computed, not measured):")
     for day in (288, 2880, 28800, 288000):

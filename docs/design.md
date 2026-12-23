@@ -469,6 +469,42 @@ El benchmark efímero (docs/benchmark.md) refutó "los conflictos son raros": un
 - **Fallar fuerte:** un error de listado, de ledger o de envío, o una ventana que no entra en el timeout, hace fallar la invocación. Como eso no deja mensajes en la DLQ, hay una alarma sobre los errores de la Lambda.
 - **Campo desconocido para S3:** un aviso común no lo trae, y cualquier valor distinto de `true` se ignora, así que no puede romper un aviso real.
 
+## 8.10 Decisión: archivos chicos en un Parquet compartido (0.2.0, opcional)
+
+**Problema.** Un Parquet por objeto cuesta un PUT por objeto. Con lotes de 100 objetos chicos, es la parte más grande del costo (5 de 7,8 USD por millón), y los archivos quedan llenos de encabezados.
+
+**Qué hace floe.** Con `merge_objects_below_kb` (`FLOE_MERGE_BELOW_KB`, 0 = apagado), los objetos de un lote de hasta ese tamaño van juntos en un Parquet por día de evento. El tamaño sale del aviso; sin tamaño, el objeto va solo.
+
+**La dificultad.** El chequeo de §8.8 funciona porque el nombre del Parquet sale del objeto: cualquier intento escribe el mismo. Un archivo compartido depende de qué objetos cayeron en el lote, y el reintento llega en otro lote.
+
+**La regla.** Un objeto entra a la tabla por uno de dos caminos, y los dos se conocen antes de commitear:
+
+1. El archivo compartido que anotó su **primer** claim (`merged-<uuid>.parquet`). El nombre lo usa un solo intento, una sola vez.
+2. Su archivo propio, el de siempre (`sha256(bucket/key/etag)`). **Todo intento posterior al primero va solo.**
+
+Entonces, contra la misma versión sobre la que commitea (§8.8):
+
+- Un reintento busca su archivo propio y el compartido que figura en el ledger. Si está cualquiera de los dos, el objeto ya entró.
+- Un archivo compartido busca el archivo propio de cada uno de sus objetos en los commits posteriores a la base. Si aparece alguno, el compartido no entra, y cada objeto se prepara solo.
+
+No hay escrituras ni lecturas de más en DynamoDB: el ledger guarda la misma `parquet_path`.
+
+**Lo que tiene que valer siempre:** si el archivo compartido está en la tabla, tiene las filas de **todos** los objetos que lo anotaron. Si no, el reintento del que falta lo daría por ingerido y se perdería. Por eso, ante cualquier problema con un objeto (GET, parseo, sobrescrito, error del ledger, memoria) el archivo compartido se abandona y cada uno va solo.
+
+| Caso | Qué pasa |
+|---|---|
+| Crash antes del commit | Los reintentos van solos. El compartido no está en la tabla |
+| Crash entre commit y `complete` | Cada reintento encuentra el compartido, también después de `OPTIMIZE` (§8.8), y completa |
+| Otra Lambda ingiere uno de los objetos en el medio | Su commit hace fallar por conflicto al compartido, que en el segundo chequeo ve el archivo propio: los demás van solos |
+| Se pierde la respuesta del claim y el SDK lo repite | Vuelve como Resume con la ruta de este mismo intento: sigue en el compartido |
+| El claim da error, pero quedó escrito | Se abandona el compartido |
+| Se apaga la opción con objetos pendientes | El reintento usa la ruta que está en el ledger, con la opción prendida o no |
+| Memoria | Se juntan hasta 1/25 de la memoria disponible en bytes comprimidos. Si descomprimidos no entran, van solos |
+
+**Sin ledger.** El nombre de un archivo compartido no dice qué objetos tiene. Reconcile y `full_duplicate_check` buscan también en `_floe_source_key`, solo en esa columna y en los días cercanos a la entrega. La fila tiene la clave y no el ETag: solo cuenta si se ingirió después de la última escritura del objeto (`HeadObject`), así un contenido nuevo bajo la misma clave no se da por cargado.
+
+**Límite.** Una versión de floe sin esta opción no entiende una entrada pendiente que apunta a un archivo compartido: escribiría el objeto solo en esa ruta. Antes de volver atrás hay que apagar la opción y vaciar la cola y la DLQ.
+
 ## 9. Roadmap
 
 | Fase | Alcance | Criterio de "listo" |

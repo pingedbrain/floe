@@ -858,6 +858,7 @@ mod tests {
                 bucket: "logs".into(),
                 key: "AWSLogs/1/CloudTrail/a b.json.gz".into(),
                 etag: "e1".into(),
+                size: Some(42),
                 check_table: false,
             }]
         );

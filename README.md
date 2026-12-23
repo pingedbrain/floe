@@ -250,6 +250,40 @@ us-east-2 list prices, 512 MB, before storage, Athena, CloudWatch Logs and free 
   account's first 10.
 - `backfill_enabled` (off) adds about $0.11 per month of idle polling beyond the SQS free tier.
 
+### Configure it to pay less
+
+The defaults favour fresh data and simple files. Two Terraform variables trade that for cost. What decides
+is how many objects arrive together: look at `BatchObjects` in the Lambda's log.
+
+| Variable | Default | What it does | When it pays |
+|---|---|---|---|
+| `batch_window_s` | `30` | How long SQS waits to fill a batch, up to `300`. Fewer commits, events up to 5 minutes later. | More than one object arrives in 5 minutes. |
+| `merge_objects_below_kb` | `0` (off) | Objects up to this size in the same batch share one Parquet file per event day, instead of one each. | Many small objects per batch: several accounts and regions, or a backfill. |
+
+Computed with [`bench/cost_model.py`](bench/cost_model.py), USD per million objects, when every object of
+the batch is under the limit:
+
+| Objects per commit | A file each | One shared file | Saved |
+|---|---|---|---|
+| 1 | 33.7 | 33.7 | 0% |
+| 2 | 20.5 | 18.0 | 12% |
+| 10 | 10.0 | 5.5 | 45% |
+| 100 | 7.8 | 2.8 | 64% |
+
+- **One account in one region:** start with `batch_window_s = 300` if 5 more minutes are fine. In one real
+  account with about 320 objects a day it would mean 184 commits a day instead of 312 (computed from the
+  arrival times): about $0.10 a month. Sharing files adds almost nothing there: 1.8 objects per batch.
+- **An organization trail, or a large backfill:** `merge_objects_below_kb = 512` with
+  `batch_window_s = 300`. Small files also compress better together: 100 generated objects of about 22 KB
+  took 84 KB as one Parquet and 1,468 KB as 100 (written with pyarrow, not with floe). The daily
+  `OPTIMIZE` gets there anyway, with more files to rewrite.
+- floe limits what shares a file to what fits in the function's memory (about 4.7 MB of compressed objects
+  with 512 MB), and starts another file after that.
+- Turn it on after the new version is deployed, not in the same apply. Before going back to a version
+  without this option, set it to 0 and let the queue and the DLQ empty.
+- Sharing files is tested locally, including crashes and concurrent Lambdas, and has **not been run in AWS
+  yet**. How it avoids losing or repeating events is in [`docs/design.md`](docs/design.md) §8.10.
+
 ## Development
 
 ```bash
@@ -268,7 +302,7 @@ every push and pull request.
 
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
-- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It does not help after `OPTIMIZE` rewrote the file. The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first, including the snapshots kept from before each `OPTIMIZE` (5 days by default). See [CHANGELOG](CHANGELOG.md).
+- Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It also looks for the rows of each object by their source key, so it works after `OPTIMIZE` rewrote the file (tested locally). The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first. See [CHANGELOG](CHANGELOG.md).
 - `event_time` and the other timestamps are Iceberg `timestamp` (microseconds, **no time zone**). Values are UTC as written by CloudTrail, but the zone is not stored in the table.
 - The Terraform stack has been validated (`fmt`, `validate`) and applied only in ephemeral runs. The DLQ alarm was exercised in an earlier ephemeral run (alarm to `ALARM`, then `OK`). The redrive procedure was exercised again in the 2026-12-19 run. The ledger TTL is disabled in AWS (`describe-time-to-live`: DISABLED).
 - Snapshot expiration and compaction are scheduled Athena jobs, daily and on by default (`maintenance_enabled`). Verified in ephemeral runs: `VACUUM` expired 36 snapshots to 1 and `OPTIMIZE` rewrote 36 files into 1, with rows unchanged. Tables created before 0.2.0 keep uncompressed metadata: Athena refuses to set `write.metadata.compression-codec`.

@@ -54,8 +54,23 @@ variable "max_concurrency" {
 }
 
 variable "batch_window_s" {
-  type    = number
-  default = 30
+  description = "Seconds that SQS waits to fill a batch: the most it adds to the delay of an event. A longer window means fewer commits, so less cost, if more than one object arrives in it."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.batch_window_s >= 0 && var.batch_window_s <= 300 && floor(var.batch_window_s) == var.batch_window_s
+    error_message = "batch_window_s must be a whole number from 0 to 300 (AWS maximum)."
+  }
+}
+
+variable "merge_objects_below_kb" {
+  description = "Objects up to this size (KB, compressed, as in S3) that arrive in the same batch share one Parquet file per event day, instead of one file each. 0 (default) turns it off. It only saves with several small objects per batch; see Cost options in the module README."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.merge_objects_below_kb >= 0 && floor(var.merge_objects_below_kb) == var.merge_objects_below_kb
+    error_message = "merge_objects_below_kb must be a whole number of KB, 0 or more."
+  }
 }
 
 variable "log_retention_days" {

@@ -470,6 +470,7 @@ resource "aws_lambda_function" "ingest" {
 
       FLOE_CUSTOM_METRICS       = tostring(var.custom_metrics_enabled)
       FLOE_FULL_DUPLICATE_CHECK = tostring(var.full_duplicate_check)
+      FLOE_MERGE_BELOW_KB       = tostring(var.merge_objects_below_kb)
     }
   }
 

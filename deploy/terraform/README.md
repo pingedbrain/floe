@@ -70,16 +70,18 @@ EventBridge Scheduler invokes the ingest Lambda once a day. It lists the deliver
 - **Permissions it adds to the Lambda:** `s3:ListBucket` on the source bucket for `source_prefix`, `dynamodb:BatchGetItem` on the ledger, `sqs:SendMessage` to the ingest queue. The scheduler role can only invoke this Lambda.
 - **First run on an existing bucket:** objects of the last two days from before the install have no ledger entry, so they are ingested.
 - **Failures:** a listing, ledger or queue error, or a window too large for the Lambda timeout, fails the invocation. Lambda retries it twice. `aws_cloudwatch_metric_alarm.lambda_errors` (`<prefix>ingest-errors`) fires on any failed invocation of the function and uses `alarm_sns_topic_arn`. For a window that is too large, raise `lambda_timeout_s` (at most 900) or lower `reconcile_lookback_days`.
-- **Upgrade from 0.1.0, or a lost ledger:** the window's objects have no entry, so they are all sent. The Lambda looks for them in the whole table first, so they are recorded and not ingested again. Exception: if `OPTIMIZE` ran twice since they were ingested, their trace is gone and they are ingested twice. Only with an `optimize_schedule` more frequent than the window; then start with `reconcile_enabled = false` for three days.
+- **Upgrade from 0.1.0, or a lost ledger:** the window's objects have no entry, so they are all sent. The Lambda looks for them in the table first, by file name and then by the source key of the rows, so they are recorded and not ingested again.
 - Run it now: `aws scheduler get-schedule --name floe-reconcile --query Target.Input --output text > req.json`, then `aws lambda invoke --function-name floe-ingest --cli-binary-format raw-in-base64-out --payload file://req.json out.json`.
 
 ## Cost options
 
 | Variable | Default | Turn it on |
 |---|---|---|
+| `batch_window_s` | `30` | Raise it, up to `300`, if events can arrive up to 5 minutes later. Fewer commits when more than one object arrives in the window. The queue's visibility timeout follows it. |
+| `merge_objects_below_kb` | `0` (off) | With many small objects per batch (several accounts and regions, a backfill): the ones up to this size share one Parquet file per event day. `512` is a reasonable start. It saves nothing with one object per batch. Not run in AWS yet. See "Configure it to pay less" in the root README. |
 | `backfill_enabled` | `false` | While you run `floe backfill`. |
 | `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 7 (one per metric name and reason, with reconcile on). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
-| `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, so turn it off afterwards. |
+| `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, and looks for the source keys in the data files of those days, so turn it off afterwards. |
 
 ## Alarm on the DLQ
 

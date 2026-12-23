@@ -16,8 +16,9 @@ use floe::ledger::Claim;
 use floe::ledger::{Ledger, MemoryLedger};
 use floe::ledger_pk;
 use floe::process::{Deps, DupReason, Outcome, Prepared, prepare_object, process_object};
-use floe::sink::{CommitOutcome, Layout, Sink, SinkError, layout, write_day_partitions};
-use iceberg::spec::DataFile;
+use floe::sink::{
+    CommitOutcome, FileSet, Found, Layout, Sink, SinkError, layout, write_day_partitions,
+};
 
 fn local_config(namespace: &str) -> Config {
     Config::from_lookup(|k| match k {
@@ -75,10 +76,12 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
         .unwrap();
     assert_eq!(files.len(), 1, "one object must produce one data file");
     let first_bytes = read_file(&sink, files[0].file_path()).await;
-    let committed = files.clone();
-    let new = HashMap::new();
+    let new = FileSet {
+        files,
+        ..Default::default()
+    };
     assert_eq!(
-        sink.commit(&base, files, &new).await.unwrap(),
+        sink.commit(&base, new.clone()).await.unwrap(),
         CommitOutcome::Committed
     );
 
@@ -91,7 +94,7 @@ async fn write_commit_then_rewrite_is_identical_and_recommit_is_already_referenc
         "rewriting the same batch must give identical bytes"
     );
     assert_eq!(
-        sink.commit(&base, committed, &new).await.unwrap(),
+        sink.commit(&base, new).await.unwrap(),
         CommitOutcome::AlreadyReferenced,
         "committing an already referenced file is not an error"
     );
@@ -1213,19 +1216,13 @@ async fn new_table_has_commit_retry_properties() {
 const THREE: &[u8] = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
 
 /// One delivery up to its commit: the table loaded first, then claim, read and write.
-async fn prepared(
-    deps: &Deps,
-    key: &str,
-    etag: &str,
-) -> (iceberg::table::Table, Vec<DataFile>, HashMap<String, i64>) {
+async fn prepared(deps: &Deps, key: &str, etag: &str) -> (iceberg::table::Table, FileSet) {
     let base = deps.sink.load().await.unwrap();
     let out = prepare_object(deps, &base, BUCKET, key, etag).await;
-    let Ok(Prepared::Written { files, resumed, .. }) = out else {
+    let Ok(Prepared::Written { set, .. }) = out else {
         panic!("expected written files");
     };
-    let paths = files.iter().map(|f| f.file_path().to_string());
-    let resumed_paths = paths.filter_map(|p| Some((p, resumed?))).collect();
-    (base, files, resumed_paths)
+    (base, set)
 }
 
 /// Runs async code to the end from a (sync) `before_commit` hook, on a thread of its own.
@@ -1285,12 +1282,13 @@ async fn concurrent_deliveries_commit_once_in_either_order() {
         let etag = put_object(&deps, &key, gzip(THREE)).await;
         let a = prepared(&deps, &key, &etag).await;
         let b = prepared(&deps, &key, &etag).await;
-        assert!(a.2.is_empty() && !b.2.is_empty(), "A is new, B resumes");
+        let resumed = (a.1.resumed.is_some(), b.1.resumed.is_some());
+        assert_eq!(resumed, (false, true), "A is new, B resumes");
 
         let (first, second) = if a_first { (a, b) } else { (b, a) };
-        let out = deps.sink.commit(&first.0, first.1, &first.2).await;
+        let out = deps.sink.commit(&first.0, first.1).await;
         assert_eq!(out.unwrap(), CommitOutcome::Committed);
-        let out = deps.sink.commit(&second.0, second.1, &second.2).await;
+        let out = deps.sink.commit(&second.0, second.1).await;
         assert_eq!(out.unwrap(), CommitOutcome::AlreadyReferenced);
         assert_eq!(table_state(&deps).await, (1, Some("1".into())));
     }
@@ -1308,7 +1306,7 @@ async fn duplicate_committed_between_check_and_commit_is_caught() {
     for round in 1..=2 {
         let key = cloudtrail_key();
         let etag = put_object(&deps, &key, gzip(THREE)).await;
-        let (base, files, resumed) = prepared(&deps, &key, &etag).await;
+        let (base, set) = prepared(&deps, &key, &etag).await;
         let (ledger, hook_ns) = (ledger.clone(), ns.clone());
         deps.sink.before_commit = Some(Arc::new(move || {
             let (ledger, ns, key, etag) = (ledger.clone(), &hook_ns, &key, &etag);
@@ -1318,10 +1316,10 @@ async fn duplicate_committed_between_check_and_commit_is_caught() {
                 assert_eq!(out, Outcome::Ingested { rows: 3 });
             })
         }));
-        let out = deps.sink.commit_batch(&base, false, files, &resumed).await;
+        let out = deps.sink.commit_batch(&base, false, &[set]).await;
         let out = out.unwrap();
         assert_eq!((out.attempts, out.conflicts), (1, 1));
-        assert_eq!(out.already_referenced.len(), 1);
+        assert_eq!(out.found, vec![Some(Found::Own)]);
         assert_eq!(
             table_state(&deps).await,
             (round, Some(round.to_string())),
@@ -1350,11 +1348,11 @@ async fn optimize_between_base_and_commit_does_not_hide_a_duplicate() {
     // The second rewrite drops the removed entry from the current snapshot: only an older one has it.
     pyiceberg("external_rewrite.py", &ns);
 
-    let out = deps.sink.commit(&a.0, a.1, &a.2).await.unwrap();
+    let out = deps.sink.commit(&a.0, a.1).await.unwrap();
     assert_eq!(out, CommitOutcome::AlreadyReferenced);
     assert_eq!(total_records(&deps).await, Some("3".into()));
-    let (base, files, resumed) = unrelated;
-    let out = deps.sink.commit(&base, files, &resumed).await.unwrap();
+    let (base, set) = unrelated;
+    let out = deps.sink.commit(&base, set).await.unwrap();
     assert_eq!(out, CommitOutcome::Committed, "OPTIMIZE hides nothing else");
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=6 data_files=2");
 }
@@ -1435,7 +1433,7 @@ async fn table_recreated_during_the_batch_fails_and_the_retry_ingests() {
         assert!(failed_ids(&handle(&deps, event_of(&seed)).await).is_empty());
         let key = cloudtrail_key();
         let etag = put_object(&deps, &key, gzip(THREE)).await;
-        let (base, files, resumed) = prepared(&deps, &key, &etag).await;
+        let (base, set) = prepared(&deps, &key, &etag).await;
         if after_load {
             let hook_ns = ns.clone();
             deps.sink.before_commit = Some(Arc::new(move || {
@@ -1448,7 +1446,7 @@ async fn table_recreated_during_the_batch_fails_and_the_retry_ingests() {
         } else {
             deps.sink.drop_table().await.unwrap();
         }
-        let out = deps.sink.commit_batch(&base, false, files, &resumed).await;
+        let out = deps.sink.commit_batch(&base, false, &[set]).await;
         assert!(matches!(out, Err(SinkError::TableReplaced)), "{out:?}");
         assert_eq!(table_state(&deps).await, (0, None));
 
@@ -1598,4 +1596,390 @@ async fn reconciled_object_fails_when_the_table_cannot_be_checked() {
     let out = handle(&deps, event_of(&batch)).await;
     assert_eq!(failed_ids(&out), vec!["m0"]);
     assert_eq!(table_state(&deps).await.0, 1, "nothing was committed");
+}
+
+// Small objects that share their Parquet files (`FLOE_MERGE_BELOW_KB`, docs/design.md 8.10).
+
+async fn merging_deps(ledger: Arc<dyn Ledger>, namespace: &str) -> Deps {
+    let mut deps = deps(ledger, namespace).await;
+    deps.merge_below = 256 * 1024;
+    deps
+}
+
+/// Uploads the object and returns its notification, which says the size as S3 does.
+async fn put_sized(deps: &Deps, key: &str, body: Vec<u8>) -> String {
+    let size = body.len();
+    let etag = put_object(deps, key, body).await;
+    let mut v: serde_json::Value = serde_json::from_str(&s3_body(BUCKET, key, &etag)).unwrap();
+    v["Records"][0]["s3"]["object"]["size"] = size.into();
+    v.to_string()
+}
+
+/// `n` small objects of 3 records each.
+async fn small_messages(deps: &Deps, n: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let body = put_sized(deps, &cloudtrail_key(), gzip(THREE)).await;
+        out.push((format!("m{i}"), body));
+    }
+    out
+}
+
+fn object_of(body: &str) -> floe::handler::ObjectRef {
+    let Ok(floe::handler::Plan::Objects(mut o)) = floe::handler::plan(body) else {
+        panic!("expected objects");
+    };
+    o.remove(0)
+}
+
+/// Rows in the table per source key, read from the data files.
+async fn rows_per_key(deps: &Deps) -> HashMap<String, usize> {
+    use arrow_array::cast::AsArray;
+    use futures::TryStreamExt;
+    let table = deps.sink.load().await.unwrap();
+    let scan = table.scan().select(["_floe_source_key"]).build().unwrap();
+    let batches: Vec<_> = scan.to_arrow().await.unwrap().try_collect().await.unwrap();
+    let mut out = HashMap::new();
+    for key in batches.iter().flat_map(|b| b.column(0).as_string::<i32>()) {
+        *out.entry(key.unwrap().to_string()).or_default() += 1;
+    }
+    out
+}
+
+/// Every one of these objects is in the table exactly once, and nothing else is.
+async fn assert_once_each(deps: &Deps, messages: &[(String, String)]) {
+    let want: HashMap<String, usize> = messages
+        .iter()
+        .map(|(_, body)| (object_of(body).key, 3))
+        .collect();
+    assert_eq!(rows_per_key(deps).await, want);
+}
+
+async fn data_files(deps: &Deps) -> String {
+    table_state(deps).await.1.unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn small_objects_of_a_batch_share_one_file() {
+    let ns = unique_namespace();
+    let deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let messages = small_messages(&deps, 20).await;
+    let (out, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty() && counts.is_empty());
+    assert_eq!(table_state(&deps).await, (1, Some("1".into())));
+    assert_once_each(&deps, &messages).await;
+
+    let (out, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(counts.len(), 20);
+    assert!(counts.iter().all(|c| c.reason == "already_completed"));
+    assert_eq!(table_state(&deps).await.0, 1);
+    println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=60 data_files=1");
+}
+
+/// Larger objects, a single small one and objects without a size keep a file each. A shared file is
+/// split by day, and an object without events is only completed.
+#[tokio::test]
+#[ignore]
+async fn only_small_objects_share_a_file_and_there_is_one_per_day() {
+    let ns = unique_namespace();
+    let ledger = Arc::new(MemoryLedger::default());
+    let mut deps = merging_deps(ledger.clone(), &ns).await;
+    let mut messages = small_messages(&deps, 1).await;
+    let limit = object_of(&messages[0].1).size.unwrap();
+    deps.merge_below = limit;
+    assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
+    assert!(
+        !still_pending(
+            &*ledger,
+            &object_of(&messages[0].1).key,
+            &object_of(&messages[0].1).etag
+        )
+        .await
+    );
+    assert_eq!(data_files(&deps).await, "1");
+
+    messages = small_messages(&deps, 3).await;
+    let empty = put_sized(&deps, &cloudtrail_key(), gzip(br#"{"Records":[]}"#)).await;
+    let days = put_sized(&deps, &cloudtrail_key(), two_days_object()).await;
+    let large = put_sized(&deps, &cloudtrail_key(), gzip(&fifty_record_object())).await;
+    assert!(object_of(&large).size.unwrap() > limit);
+    let unsized_ = uploaded_messages(&deps, 1).await.remove(0).1;
+    for (id, body) in [
+        ("empty", empty),
+        ("days", days),
+        ("large", large),
+        ("unsized", unsized_),
+    ] {
+        messages.push((id.into(), body));
+    }
+    assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
+    // One before; the shared one for each of the two days; the large one; the one without a size.
+    assert_eq!(table_state(&deps).await, (2, Some("5".into())));
+    assert_eq!(
+        total_records(&deps).await,
+        Some((3 + 9 + 2 + 50 + 3).to_string())
+    );
+    let (_, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert_eq!(counts.len(), 7);
+    assert!(counts.iter().all(|c| c.reason == "already_completed"));
+}
+
+/// Crash before or after the commit of a shared file. The retry comes in other batches, and finds the
+/// option on or off.
+#[tokio::test]
+#[ignore]
+async fn a_crash_around_the_commit_of_a_shared_file_loses_and_repeats_nothing() {
+    for after in [false, true] {
+        for still_on in [false, true] {
+            let ns = unique_namespace();
+            let mut deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+            let mut messages = small_messages(&deps, 4).await;
+            (deps.fail_before_commit, deps.fail_after_commit) = (!after, after);
+            assert_eq!(
+                failed_ids(&handle(&deps, event_of(&messages)).await).len(),
+                4
+            );
+            (deps.fail_before_commit, deps.fail_after_commit) = (false, false);
+            if !still_on {
+                deps.merge_below = 0;
+            }
+            messages.extend(small_messages(&deps, 2).await);
+            let mut referenced = 0;
+            // Each retry comes with one new object.
+            for batch in [[0, 1, 4], [2, 3, 5]] {
+                let batch = batch.map(|i| messages[i].clone());
+                let (out, counts) = handle_counted(&deps, event_of(&batch)).await;
+                assert!(failed_ids(&out).is_empty());
+                referenced += counts
+                    .iter()
+                    .filter(|c| c.reason == "already_referenced")
+                    .count();
+            }
+            assert_eq!(referenced, if after { 4 } else { 0 });
+            assert_once_each(&deps, &messages).await;
+        }
+    }
+}
+
+/// The same crash after the commit, and two `OPTIMIZE` before the retry.
+#[tokio::test]
+#[ignore]
+async fn a_shared_file_is_found_after_two_optimizes() {
+    let ns = unique_namespace();
+    let mut deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let messages = small_messages(&deps, 3).await;
+    deps.fail_after_commit = true;
+    handle(&deps, event_of(&messages)).await;
+    deps.fail_after_commit = false;
+    pyiceberg("external_rewrite.py", &ns);
+    pyiceberg("external_rewrite.py", &ns);
+    let (out, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(counts.len(), 3);
+    assert!(counts.iter().all(|c| c.reason == "already_referenced"));
+    assert_once_each(&deps, &messages).await;
+}
+
+/// An object that cannot be read or was overwritten recorded the shared path in the ledger. The file
+/// must not be committed without it, or its retry would take it as ingested.
+#[tokio::test]
+#[ignore]
+async fn an_object_that_cannot_join_the_shared_file_is_not_taken_as_ingested() {
+    let ns = unique_namespace();
+    let deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let mut messages = small_messages(&deps, 3).await;
+    let broken = put_sized(&deps, &cloudtrail_key(), b"not gzip".to_vec()).await;
+    messages.push(("broken".into(), broken));
+    for _ in 0..2 {
+        let out = handle(&deps, event_of(&messages)).await;
+        assert_eq!(failed_ids(&out), vec!["broken"]);
+    }
+    messages.pop();
+    assert_once_each(&deps, &messages).await;
+
+    // A -> B -> A: the notification of the first A finds B; the one of the last A ingests it.
+    let key = cloudtrail_key();
+    let a = put_sized(&deps, &key, gzip(THREE)).await;
+    put_object(&deps, &key, gzip(&fifty_record_object())).await;
+    let mut more = small_messages(&deps, 2).await;
+    more.push(("a".into(), a.clone()));
+    let (out, counts) = handle_counted(&deps, event_of(&more)).await;
+    assert!(failed_ids(&out).is_empty());
+    let reasons: Vec<_> = counts.iter().map(|c| c.reason).collect();
+    assert_eq!(reasons, vec!["superseded"]);
+    assert_eq!(put_sized(&deps, &key, gzip(THREE)).await, a, "same content");
+    let out = handle(&deps, event_of(&[("a".into(), a)])).await;
+    assert!(failed_ids(&out).is_empty());
+    messages.extend(more);
+    assert_once_each(&deps, &messages).await;
+}
+
+/// Another Lambda commits one of the objects by itself right before the shared file is committed.
+#[tokio::test]
+#[ignore]
+async fn an_object_committed_by_itself_in_between_is_not_repeated() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let mut deps = merging_deps(ledger.clone(), &ns).await;
+    let messages = small_messages(&deps, 4).await;
+    let (hook_ns, taken) = (ns.clone(), object_of(&messages[2].1));
+    deps.sink.before_commit = Some(Arc::new(move || {
+        let (ledger, ns, o) = (ledger.clone(), &hook_ns, &taken);
+        block_in_hook(|| async move {
+            let other = crate::deps(ledger, ns).await;
+            process_object(&other, BUCKET, &o.key, &o.etag)
+                .await
+                .unwrap();
+        })
+    }));
+    let (out, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty());
+    let reasons: Vec<_> = counts.iter().map(|c| c.reason).collect();
+    assert_eq!(reasons, vec!["already_completed"]);
+    assert_once_each(&deps, &messages).await;
+    assert_eq!(data_files(&deps).await, "4", "the others went alone");
+}
+
+/// What the real ledger does when the answer to a claim is lost: the SDK sends it again and gets back
+/// the entry that it has just written, or the claim ends in an error with the entry written.
+struct LostAnswer {
+    ledger: MemoryLedger,
+    left: std::sync::atomic::AtomicUsize,
+    error: bool,
+}
+
+#[async_trait::async_trait]
+impl Ledger for LostAnswer {
+    async fn claim(
+        &self,
+        pk: &str,
+        at: i64,
+        path: &str,
+    ) -> Result<Claim, floe::ledger::LedgerError> {
+        let claim = self.ledger.claim(pk, at, path).await?;
+        if self.left.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) != 2 {
+            return Ok(claim);
+        }
+        if self.error {
+            return Err(floe::ledger::LedgerError::Backend("timeout".into()));
+        }
+        self.ledger.claim(pk, at, path).await
+    }
+    async fn complete(&self, pk: &str) -> Result<(), floe::ledger::LedgerError> {
+        self.ledger.complete(pk).await
+    }
+    async fn entries(
+        &self,
+        pks: &[String],
+    ) -> Result<HashMap<String, bool>, floe::ledger::LedgerError> {
+        self.ledger.entries(pks).await
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_claim_with_a_lost_answer_does_not_lose_the_object() {
+    for error in [false, true] {
+        let ns = unique_namespace();
+        let ledger = LostAnswer {
+            ledger: MemoryLedger::default(),
+            left: 1000.into(),
+            error,
+        };
+        let ledger = Arc::new(ledger);
+        let mut deps = merging_deps(ledger.clone(), &ns).await;
+        let messages = small_messages(&deps, 3).await;
+        // The second claim of the batch.
+        ledger.left.store(3, std::sync::atomic::Ordering::SeqCst);
+        // The commit gets in and the Lambda dies: the retry relies on what the ledger says.
+        deps.fail_after_commit = true;
+        handle(&deps, event_of(&messages)).await;
+        ledger.left.store(1000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(data_files(&deps).await, if error { "3" } else { "1" });
+        deps.fail_after_commit = false;
+        let out = handle(&deps, event_of(&messages)).await;
+        assert!(failed_ids(&out).is_empty());
+        assert_once_each(&deps, &messages).await;
+    }
+}
+
+/// Without the ledger, the names of the files say nothing about the objects of a shared one: the rows
+/// do, also after `OPTIMIZE`. For reconcile, and for any object under the forced check.
+#[tokio::test]
+#[ignore]
+async fn objects_of_a_shared_file_are_recognised_without_the_ledger() {
+    for forced in [false, true] {
+        let ns = unique_namespace();
+        let first = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+        let mut messages = small_messages(&first, 3).await;
+        assert!(failed_ids(&handle(&first, event_of(&messages)).await).is_empty());
+        for optimized in [false, true] {
+            if optimized {
+                pyiceberg("external_rewrite.py", &ns);
+            }
+            let mut lost = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+            lost.full_check = forced;
+            messages.extend(small_messages(&lost, 2).await);
+            let known = messages.len() - 2;
+            let batch: Vec<_> = messages
+                .iter()
+                .map(|(id, body)| match forced {
+                    true => (id.clone(), body.clone()),
+                    false => (id.clone(), marked(body)),
+                })
+                .collect();
+            let (out, counts) = handle_counted(&lost, event_of(&batch)).await;
+            assert!(failed_ids(&out).is_empty());
+            assert_eq!(counts.len(), known);
+            assert!(counts.iter().all(|c| c.reason == "already_referenced"));
+            assert_once_each(&lost, &messages).await;
+        }
+    }
+}
+
+/// The rows of an object do not hide a later content under the same key that was never notified.
+#[tokio::test]
+#[ignore]
+async fn an_overwritten_object_is_not_taken_as_its_earlier_content() {
+    let ns = unique_namespace();
+    let deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let messages = small_messages(&deps, 2).await;
+    assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
+    // S3 says when an object was written in whole seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let key = object_of(&messages[0].1).key;
+    let body = put_sized(&deps, &key, gzip(&fifty_record_object())).await;
+    let out = handle(&deps, sqs_event(&[("new", marked(&body))])).await;
+    assert!(failed_ids(&out).is_empty());
+    assert_eq!(rows_per_key(&deps).await[&key], 53);
+}
+
+/// `overlapping_concurrent_batches_ingest_each_object_once`, with shared files.
+#[tokio::test]
+#[ignore]
+async fn overlapping_concurrent_batches_with_shared_files_ingest_each_object_once() {
+    let ns = unique_namespace();
+    let ledger: Arc<dyn Ledger> = Arc::new(MemoryLedger::default());
+    let deps = merging_deps(ledger.clone(), &ns).await;
+    let messages = small_messages(&deps, 12).await;
+    std::thread::scope(|s| {
+        for worker in 0..4 {
+            let (ledger, ns, messages) = (ledger.clone(), &ns, &messages);
+            s.spawn(move || {
+                block_in_hook(|| async move {
+                    let deps = merging_deps(ledger, ns).await;
+                    // Batches of 5 that start 3 apart: every object is in one or two of them.
+                    let batch: Vec<_> = (0..5)
+                        .map(|i| messages[(worker * 3 + i) % 12].clone())
+                        .collect();
+                    let out = handle(&deps, event_of(&batch)).await;
+                    assert!(failed_ids(&out).is_empty());
+                })
+            });
+        }
+    });
+    assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
+    assert_once_each(&deps, &messages).await;
 }

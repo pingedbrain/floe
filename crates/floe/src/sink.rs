@@ -1,5 +1,5 @@
 //! Iceberg sink: catalog, table bootstrap, deterministic Parquet write and `fast_append` commit.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,9 +7,14 @@ use async_trait::async_trait;
 use futures::stream::{self, StreamExt, TryStreamExt};
 
 use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray;
+use arrow_array::types::TimestampMicrosecondType;
 use arrow_cast::cast;
+use arrow_schema::DataType;
+use chrono::{Days, NaiveDate, NaiveTime};
+use iceberg::expr::Reference;
 use iceberg::spec::{
-    DataFile, FormatVersion, Literal, ManifestEntry, ManifestFile, Operation, PartitionKey,
+    DataFile, Datum, FormatVersion, Literal, ManifestEntry, ManifestFile, Operation, PartitionKey,
     SnapshotRef, Struct, Transform, UnboundPartitionSpec,
 };
 use iceberg::table::Table;
@@ -79,11 +84,32 @@ pub enum Layout {
     Day,
 }
 
+/// Data files that enter the table together or not at all: the ones of one object, or the ones that
+/// several small objects share.
+#[derive(Debug, Clone, Default)]
+pub struct FileSet {
+    pub files: Vec<DataFile>,
+    /// Names of other data files that would hold some of the same rows (docs/design.md 8.10). With
+    /// any of them in the table, this set must stay out.
+    pub others: Vec<String>,
+    /// When an earlier attempt claimed the object (ms), if one did: it may have committed already.
+    pub resumed: Option<i64>,
+}
+
+/// Why a `FileSet` was not added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// Its own files are in the table: an earlier attempt committed them.
+    Own,
+    /// One of `others` is.
+    Other,
+}
+
 /// Result of one batch commit.
 #[derive(Debug, Default)]
 pub struct BatchCommit {
-    /// Paths that were already in the table (an earlier attempt committed them); not re-added.
-    pub already_referenced: HashSet<String>,
+    /// For each set, in order: what kept it out, or None when this commit added it.
+    pub found: Vec<Option<Found>>,
     /// Commits sent to the catalog.
     pub attempts: u64,
     /// Of those, rejected because another writer committed first.
@@ -168,27 +194,21 @@ impl Sink {
 
     /// One `fast_append` for one object's files. "Already referenced" means an earlier attempt
     /// committed.
-    pub async fn commit(
-        &self,
-        base: &Table,
-        files: Vec<DataFile>,
-        resumed: &HashMap<String, i64>,
-    ) -> Result<CommitOutcome, SinkError> {
-        let out = self.commit_batch(base, false, files, resumed).await?;
-        Ok(if out.already_referenced.is_empty() {
-            CommitOutcome::Committed
-        } else {
-            CommitOutcome::AlreadyReferenced
+    pub async fn commit(&self, base: &Table, set: FileSet) -> Result<CommitOutcome, SinkError> {
+        let out = self.commit_batch(base, false, &[set]).await?;
+        Ok(match out.found[0] {
+            None => CommitOutcome::Committed,
+            Some(_) => CommitOutcome::AlreadyReferenced,
         })
     }
 
-    /// One `fast_append` for every file of an SQS batch. Files already in the table are dropped, so
-    /// replaying any subset of a batch adds no duplicate.
+    /// One `fast_append` for every file of an SQS batch. Sets whose rows are already in the table
+    /// are left out, so replaying any subset of a batch adds no duplicate.
     ///
-    /// `base` is the table as loaded before the first ledger claim of the batch, and `resumed` the
-    /// paths whose claim was not new, with the time of their first claim (ms). Each attempt loads the table, checks that version for the
-    /// files and commits against that same version: if anyone commits in between, the catalog
-    /// rejects it, and the next attempt loads, checks and commits again (docs/design.md 8.8).
+    /// `base` is the table as loaded before the first ledger claim of the batch. Each attempt loads
+    /// the table, checks that version for the files and commits against that same version: if anyone
+    /// commits in between, the catalog rejects it, and the next attempt loads, checks and commits
+    /// again (docs/design.md 8.8).
     ///
     /// `fresh`: `base` was loaded moments ago, so the first attempt uses it instead of loading again.
     /// Only a saving: if it is not the latest version, that attempt conflicts.
@@ -196,8 +216,7 @@ impl Sink {
         &self,
         base: &Table,
         fresh: bool,
-        mut files: Vec<DataFile>,
-        resumed: &HashMap<String, i64>,
+        sets: &[FileSet],
     ) -> Result<BatchCommit, SinkError> {
         let props = base.metadata().table_properties();
         let retries = props.commit_num_retries()? as u64;
@@ -205,7 +224,10 @@ impl Sink {
         let deadline =
             Instant::now() + Duration::from_millis(props.commit_total_retry_timeout_ms()?);
         let mut wait = Duration::from_millis(props.commit_min_retry_wait_ms()?);
-        let mut out = BatchCommit::default();
+        let mut out = BatchCommit {
+            found: vec![None; sets.len()],
+            ..Default::default()
+        };
         let mut first = fresh.then(|| base.clone());
         loop {
             let table = match first.take() {
@@ -216,9 +238,9 @@ impl Sink {
             if table.metadata().uuid() != base.metadata().uuid() {
                 return Err(SinkError::TableReplaced);
             }
-            let found = self.already_in(&table, base, &files, resumed).await?;
-            files.retain(|f| !found.contains(f.file_path()));
-            out.already_referenced.extend(found);
+            self.already_in(&table, base, sets, &mut out.found).await?;
+            let left = sets.iter().zip(&out.found).filter(|(_, f)| f.is_none());
+            let files: Vec<DataFile> = left.flat_map(|(s, _)| s.files.clone()).collect();
             if files.is_empty() {
                 return Ok(out);
             }
@@ -227,7 +249,7 @@ impl Sink {
             }
             let tx = Transaction::new(&table);
             let append = tx.fast_append().with_check_duplicate(false);
-            let tx = append.add_data_files(files.clone()).apply(tx)?;
+            let tx = append.add_data_files(files).apply(tx)?;
             out.attempts += 1;
             let pinned = PinnedCatalog {
                 inner: self.catalog.clone(),
@@ -248,7 +270,8 @@ impl Sink {
         }
     }
 
-    /// Which of `files` an earlier or concurrent attempt has already committed to `table`.
+    /// Fills `found` for the sets whose rows an earlier or concurrent attempt has already committed
+    /// to `table`. Sets that already have an answer are not looked up again.
     ///
     /// A new claim has no attempt before it, so its files can only be in commits made after `base`:
     /// the walk reads the manifests added since then, and nothing when there are none. It follows
@@ -262,16 +285,26 @@ impl Sink {
         &self,
         table: &Table,
         base: &Table,
-        files: &[DataFile],
-        resumed: &HashMap<String, i64>,
-    ) -> Result<HashSet<String>, SinkError> {
+        sets: &[FileSet],
+        found: &mut [Option<Found>],
+    ) -> Result<(), SinkError> {
         let since = base.metadata().last_sequence_number();
-        let claimed = files.iter().filter_map(|f| resumed.get(f.file_path()));
-        let claimed_ms = claimed.min();
+        let mut claimed_ms: Option<i64> = None;
+        let mut wanted: HashMap<String, Vec<(usize, Found)>> = HashMap::new();
+        for (i, set) in sets.iter().enumerate().filter(|(i, _)| found[*i].is_none()) {
+            claimed_ms = claimed_ms.into_iter().chain(set.resumed).min();
+            for path in set.files.iter().map(|f| f.file_path()) {
+                let own = wanted.entry(path.to_string()).or_default();
+                own.push((i, Found::Own));
+                for name in &set.others {
+                    let other = wanted.entry(sibling(path, name)).or_default();
+                    other.push((i, Found::Other));
+                }
+            }
+        }
         let every = self.full_check
             || base.metadata().format_version() == FormatVersion::V1
             || claimed_ms.is_some();
-        let paths: HashSet<&str> = files.iter().map(|f| f.file_path()).collect();
 
         let mut lists = Vec::new();
         for (i, snapshot) in lineage(table).enumerate() {
@@ -288,23 +321,27 @@ impl Sink {
             manifests.extend(self::manifests(table, before).await?);
         }
 
-        let mut found = HashSet::new();
         for_each_entry(table, manifests, |manifest, entry| {
-            let path = entry.file_path();
-            // A removed file still counts when an attempt of this object put it there. Not for
-            // a new claim under the forced check: the operator may have deleted the rows and
-            // the ledger entry to ingest the object again.
-            if paths.contains(path)
-                && (resumed.contains_key(path)
+            for &(i, how) in wanted.get(entry.file_path()).into_iter().flatten() {
+                // A removed file still counts when an attempt of this object put it there. Not for
+                // a new claim under the forced check: the operator may have deleted the rows and
+                // the ledger entry to ingest the object again.
+                let counts = sets[i].resumed.is_some()
                     || manifest.sequence_number > since
-                    || (entry.is_alive() && current.contains(&manifest.manifest_path)))
-            {
-                found.insert(path.to_string());
+                    || (entry.is_alive() && current.contains(&manifest.manifest_path));
+                if counts && (how == Found::Own || found[i].is_none()) {
+                    found[i] = Some(how);
+                }
             }
         })
-        .await?;
-        Ok(found)
+        .await
     }
+}
+
+/// The path of a data file called `name` in the same directory as `path`.
+fn sibling(path: &str, name: &str) -> String {
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    format!("{dir}/{name}")
 }
 
 /// The current snapshot and its ancestors, newest first, as far back as the table retains them.
@@ -402,6 +439,59 @@ pub async fn referenced_names(
     Ok(found)
 }
 
+/// Events are delivered within minutes. The margin is for late ones: an object is only missed if every
+/// event in it is older than this.
+const DELIVERY_DAYS: Days = Days::new(7);
+
+/// When the objects with these keys were ingested (µs), for the ones that have rows in the table now.
+/// Unlike the names of the data files, the rows still tell after `OPTIMIZE`, and when several objects
+/// share a file. Reads two columns, of the files that can hold these keys on the days around their
+/// delivery.
+pub async fn ingested_keys(
+    table: &Table,
+    keys: &[&str],
+) -> Result<HashMap<String, i64>, SinkError> {
+    let mut found = HashMap::new();
+    if keys.is_empty() || table.metadata().current_snapshot().is_none() {
+        return Ok(found);
+    }
+    let literals = keys.iter().map(Datum::string);
+    let mut filter = Reference::new("_floe_source_key").is_in(literals);
+    let days: Option<Vec<NaiveDate>> = keys.iter().map(|k| delivery_day(k)).collect();
+    if let Some((first, last)) = days.and_then(|d| Some((*d.iter().min()?, *d.iter().max()?))) {
+        let micros = |day: NaiveDate| day.and_time(NaiveTime::MIN).and_utc().timestamp_micros();
+        let time = || Reference::new("event_time");
+        let from = Datum::timestamp_micros(micros(first - DELIVERY_DAYS));
+        let to = Datum::timestamp_micros(micros(last + Days::new(2)));
+        let near = time().greater_than_or_equal_to(from);
+        filter = filter.and(near).and(time().less_than(to));
+    }
+    let scan = table
+        .scan()
+        .select(["_floe_source_key", "_floe_ingested_at"])
+        .with_filter(filter)
+        .build()?;
+    let mut batches = scan.to_arrow().await?;
+    while let Some(batch) = batches.try_next().await? {
+        let keys = cast(batch.column(0), &DataType::Utf8)?;
+        let keys = keys.as_string::<i32>();
+        let times = batch.column(1).as_primitive::<TimestampMicrosecondType>();
+        for row in 0..batch.num_rows() {
+            let at = found.entry(keys.value(row).to_string()).or_insert(i64::MIN);
+            *at = times.value(row).max(*at);
+        }
+    }
+    Ok(found)
+}
+
+/// The UTC day of the folder that CloudTrail delivered the object to: `.../YYYY/MM/DD/<file>`.
+fn delivery_day(key: &str) -> Option<NaiveDate> {
+    let mut parts = key.rsplit('/').skip(1);
+    let day = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    NaiveDate::from_ymd_opt(parts.next()?.parse().ok()?, month, day)
+}
+
 /// The default spec's layout. Tables created by floe are `day(event_time)`; older ones may be
 /// unpartitioned and keep working as they are (no migration).
 pub fn layout(table: &Table) -> Result<Layout, SinkError> {
@@ -418,13 +508,13 @@ pub fn layout(table: &Table) -> Result<Layout, SinkError> {
 /// Writes one Parquet file at `{table location}/{parquet_path}`. Overwrites an existing file.
 pub async fn write_parquet(
     table: &Table,
-    batch: RecordBatch,
+    batches: Vec<RecordBatch>,
     parquet_path: &str,
 ) -> Result<Vec<DataFile>, SinkError> {
-    write_file(table, batch, parquet_path, None).await
+    write_file(table, batches, parquet_path, None).await
 }
 
-/// Day-partitioned table: one Parquet per `(day, batch)`, each under its partition directory.
+/// Day-partitioned table: one Parquet per day, with all its batches, under its partition directory.
 /// The files are returned together so the caller commits them in one snapshot.
 pub async fn write_day_partitions(
     table: &Table,
@@ -434,12 +524,16 @@ pub async fn write_day_partitions(
     let meta = table.metadata();
     let spec = meta.default_partition_spec().as_ref().clone();
     let schema = meta.current_schema().clone();
-    let mut files = Vec::new();
+    let mut days: BTreeMap<i32, Vec<RecordBatch>> = BTreeMap::new();
     for (day, batch) in parts {
+        days.entry(day).or_default().push(batch);
+    }
+    let mut files = Vec::new();
+    for (day, batches) in days {
         let data = Struct::from_iter([Some(Literal::int(day))]);
         let key = PartitionKey::new(spec.clone(), schema.clone(), data);
         let path = day_path(parquet_path, day);
-        files.extend(write_file(table, batch, &path, Some(key)).await?);
+        files.extend(write_file(table, batches, &path, Some(key)).await?);
     }
     Ok(files)
 }
@@ -498,12 +592,11 @@ pub fn writer_properties() -> WriterProperties {
 
 async fn write_file(
     table: &Table,
-    batch: RecordBatch,
+    batches: Vec<RecordBatch>,
     path: &str,
     key: Option<PartitionKey>,
 ) -> Result<Vec<DataFile>, SinkError> {
     let meta = table.metadata();
-    let batch = onto_table_schema(batch, meta.current_schema())?;
     let rolling = RollingFileWriterBuilder::new(
         ParquetWriterBuilder::new(writer_properties(), meta.current_schema().clone()),
         usize::MAX,
@@ -512,7 +605,10 @@ async fn write_file(
         FixedName(path.to_string()),
     );
     let mut writer = DataFileWriterBuilder::new(rolling).build(key).await?;
-    writer.write(batch).await?;
+    for batch in batches {
+        let batch = onto_table_schema(batch, meta.current_schema())?;
+        writer.write(batch).await?;
+    }
     Ok(writer.close().await?)
 }
 
@@ -665,6 +761,23 @@ fn join_location(base: &str, file_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_day_is_the_folder_of_the_object() {
+        let key = "AWSLogs/1/CloudTrail/us-east-1/2026/12/17/x.json.gz";
+        assert_eq!(delivery_day(key), NaiveDate::from_ymd_opt(2026, 12, 17));
+        for key in ["x.json.gz", "CloudTrail/x.json.gz", "a/2026/13/17/x"] {
+            assert_eq!(delivery_day(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn sibling_is_another_name_in_the_same_directory() {
+        assert_eq!(
+            sibling("s3://b/data/d=1/a.parquet", "m"),
+            "s3://b/data/d=1/m"
+        );
+    }
 
     #[test]
     fn file_path_never_has_a_double_slash() {

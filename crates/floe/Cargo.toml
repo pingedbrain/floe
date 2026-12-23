@@ -46,6 +46,7 @@ aws-sdk-s3 = { workspace = true }
 aws-sdk-sqs = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+uuid = { workspace = true }
 lambda_runtime = { workspace = true }
 aws_lambda_events = { workspace = true }
 tokio = { workspace = true }

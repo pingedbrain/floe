@@ -189,6 +189,10 @@ run "cost_options_are_off_by_default" {
     condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_FULL_DUPLICATE_CHECK == "false"
     error_message = "the full duplicate check must be opt-in"
   }
+  assert {
+    condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_MERGE_BELOW_KB == "0"
+    error_message = "sharing Parquet files must be opt-in"
+  }
   # No queue without a consumer: a backfill cannot be sent to a queue nobody reads.
   assert {
     condition     = length(aws_sqs_queue.backfill) == 0 && length(aws_lambda_event_source_mapping.backfill) == 0 && output.backfill_queue_url == null
@@ -207,8 +211,14 @@ run "cost_options_can_be_turned_on" {
     custom_metrics_enabled = true
     full_duplicate_check   = true
     backfill_enabled       = true
+    merge_objects_below_kb = 512
+    batch_window_s         = 300
   }
 
+  assert {
+    condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_MERGE_BELOW_KB == "512" && aws_lambda_event_source_mapping.ingest.maximum_batching_window_in_seconds == 300
+    error_message = "the batch options must reach the Lambda and its queue mapping"
+  }
   assert {
     condition     = aws_lambda_function.ingest.environment[0].variables.FLOE_CUSTOM_METRICS == "true" && aws_lambda_function.ingest.environment[0].variables.FLOE_FULL_DUPLICATE_CHECK == "true"
     error_message = "both options must reach the Lambda"
@@ -217,4 +227,15 @@ run "cost_options_can_be_turned_on" {
     condition     = length(aws_sqs_queue.backfill) == 1 && length(aws_lambda_event_source_mapping.backfill) == 1
     error_message = "backfill_enabled creates the queue together with its consumer"
   }
+}
+
+run "batch_options_out_of_range_are_rejected" {
+  command = plan
+
+  variables {
+    batch_window_s         = 301
+    merge_objects_below_kb = -1
+  }
+
+  expect_failures = [var.batch_window_s, var.merge_objects_below_kb]
 }

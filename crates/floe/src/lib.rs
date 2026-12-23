@@ -61,6 +61,8 @@ pub struct Config {
     pub full_duplicate_check: bool,
     /// Emit counters as CloudWatch custom metrics (EMF) and not only as JSON log lines.
     pub custom_metrics: bool,
+    /// Objects up to this size (KB, compressed) share one Parquet per batch and day. 0: none do.
+    pub merge_below_kb: u64,
     /// Memory of the function, set by Lambda. Limits how many objects are unzipped at once.
     pub memory_mb: u32,
 }
@@ -108,6 +110,12 @@ impl Config {
             s3_endpoint: get("FLOE_S3_ENDPOINT"),
             full_duplicate_check: flag("FLOE_FULL_DUPLICATE_CHECK")?,
             custom_metrics: flag("FLOE_CUSTOM_METRICS")?,
+            merge_below_kb: match get("FLOE_MERGE_BELOW_KB") {
+                None => 0,
+                Some(kb) => kb.parse().map_err(|_| {
+                    format!("FLOE_MERGE_BELOW_KB must be a whole number of KB, got {kb}")
+                })?,
+            },
         })
     }
 }
@@ -210,6 +218,7 @@ mod config_tests {
         assert_eq!(c.ledger_table, "floe-ledger");
         assert_eq!(c.s3_endpoint, None);
         assert!(!c.full_duplicate_check && !c.custom_metrics);
+        assert_eq!(c.merge_below_kb, 0);
     }
 
     #[test]
@@ -235,6 +244,7 @@ mod config_tests {
             ("FLOE_S3_ENDPOINT", "http://rustfs:9000"),
             ("FLOE_FULL_DUPLICATE_CHECK", "true"),
             ("FLOE_CUSTOM_METRICS", "true"),
+            ("FLOE_MERGE_BELOW_KB", "512"),
         ])
         .unwrap();
         assert_eq!(c.rest_uri, "http://rest:8181");
@@ -243,6 +253,7 @@ mod config_tests {
         assert_eq!(c.ledger_table, "ledger2");
         assert_eq!(c.s3_endpoint.as_deref(), Some("http://rustfs:9000"));
         assert!(c.full_duplicate_check && c.custom_metrics);
+        assert_eq!(c.merge_below_kb, 512);
     }
 
     #[test]
@@ -250,6 +261,8 @@ mod config_tests {
         assert!(cfg(&[("FLOE_CATALOG", "hive")]).is_err());
         assert!(cfg(&[("FLOE_LEDGER", "redis")]).is_err());
         assert!(cfg(&[("FLOE_FULL_DUPLICATE_CHECK", "yes")]).is_err());
+        assert!(cfg(&[("FLOE_MERGE_BELOW_KB", "-1")]).is_err());
+        assert!(cfg(&[("FLOE_MERGE_BELOW_KB", "1MB")]).is_err());
     }
 }
 
