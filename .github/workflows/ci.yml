@@ -43,3 +43,5 @@ jobs:
           curl -s -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" -u admin:password http://localhost:9000/warehouse
       - name: Local E2E and pyiceberg verify
         run: scripts/e2e-local.sh
+        env:
+          E2E_MEMORY_MAX: infinity # The script's cap is for a developer's machine.

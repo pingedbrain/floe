@@ -18,7 +18,7 @@ fi
 
 # One cargo at a time.
 CARGO=(env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo)
-# Local dev host: cap memory (systemd-run). CI runners have no systemd user manager, so skip the cap there.
+# Local dev host: cap memory (systemd-run). CI sets E2E_MEMORY_MAX=infinity.
 if command -v systemd-run >/dev/null && systemd-run --user --scope -q true 2>/dev/null; then
   CARGO=(systemd-run --user --scope -q -p MemoryMax="${E2E_MEMORY_MAX:-4G}" -p MemorySwapMax=0 "${CARGO[@]}")
 fi
