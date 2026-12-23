@@ -45,3 +45,25 @@ jobs:
         run: scripts/e2e-local.sh
         env:
           E2E_MEMORY_MAX: infinity # The script's cap is for a developer's machine.
+
+  lambda-zip:
+    name: Lambda arm64 zip (artifact)
+    # Manual only: to try a version that has no release. Same build as release.yml.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.95
+      - name: Install zig and cargo-lambda
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          cargo install --locked --version 1.9.2 cargo-lambda
+      - run: cargo lambda build --release --arm64 -p floe --output-format zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floe-lambda-arm64
+          path: target/lambda/floe/bootstrap.zip
+          if-no-files-found: error
