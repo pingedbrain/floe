@@ -49,7 +49,7 @@ end, from the `REPORT` lines. Script: `round.sh`, kept outside the repository wi
   The new parser is 3.7 times faster on a 50 KB object and 2.4 times on a 72 MB one, and the peak memory
   of the 72 MB one fell from 330 to 188 MB. The rest comes from running the objects of a batch
   concurrently: at 512 MB a Lambda has a fraction of a vCPU, and each object waits on S3 and DynamoDB.
-- Not measured here: bursts of 100 and 1,000 objects, the code from `8866a1a` on, and Firehose on the same data.
+- Not measured here: bursts of 100 and 1,000 objects, and the code from `8866a1a` on. Firehose on the same data is in the next section.
 
 ### Compressed table metadata (same stack)
 
@@ -58,6 +58,38 @@ to set that property). Then: Athena `count(*)`; a floe commit of 3 new objects; 
 60 s retention; another floe commit of 3 objects; `count(*)`. All succeeded, the counts were exact
 (6,036,436, then 6,037,630, then 6,038,795, all distinct), and every new `metadata.json` was gzip.
 Size of one version: 48 KB plain, 8 KB gzip; 3.3 KB after `VACUUM`.
+
+## floe and Firehose on the same objects (22 Dec 2026)
+
+One ephemeral setup in us-east-2, destroyed afterwards. floe: `98b31b7`, 512 MB, 2 Lambdas, 30 s batch window.
+Its build left `aws-sdk-glue` unoptimized, for lack of memory on the build machine. Firehose: Direct PUT,
+`AppendOnly`, 128 MB / 60 s buffer, fed by a Python Lambda (1,024 MB, 2 at a time, batches of 10 objects) that
+writes the same columns floe does. One run of each, both at the same time.
+
+| | floe, bulk | Firehose, bulk | floe, trickle | Firehose, trickle |
+|---|---|---|---|---|
+| Objects, mean JSON per object | 5,000, 2.2 MB | the same | 97, 22 KB, one every 30 s | the same |
+| Events expected / stored / distinct | 6,036,436 / all / all | 6,036,436 / all / all | 1,144 / all / all | 1,144 / all / all |
+| Time to drain | 314 s | 1,367 s, limited by the forwarder | | |
+| Upload to queryable, p50 / p95 | | | 32 / 51 s | 54 / 84 s |
+| Commits | 51 | about 59 | 72 | 47 |
+| Parquet files, size | 5,000, 467 MB | 96, 341 MB | 97 | 47 |
+| Cost of the run | $0.039 | $0.925 | $0.0024 | $0.0015 |
+
+- Cost is computed from measured counts and list prices, without idle polling, storage or maintenance. The
+  Firehose service part of the bulk run ($0.894) is what AWS billed: 11.9 GiB at $0.075. The number of S3 and
+  Glue requests Firehose makes per commit is assumed, not measured.
+- Firehose charges per GB and floe mostly per object and per commit. So floe wins with large objects, and
+  with small ones they are about even: at 8,700 objects of 27 KB per month, about $0.28 for floe and $0.24 for
+  Firehose with its forwarder (computed), plus $0.11 of idle queue polling for each.
+- Do not read the drain time as Firehose's speed: it barely throttled, and the forwarder sent one block at a
+  time. The trickle latency depends on the buffer: 30 s in floe, 60 s here in Firehose (its default is 300 s).
+- The bulk tables were compared event by event on 27 expressions covering most columns: 0 differences.
+- Two Athena queries over the bulk table scanned 5.2 and 3.0 MB on Firehose's table, 7.3 and 4.5 MB on floe's before
+  `OPTIMIZE`, 5.1 and 2.9 MB after. Times were 1 to 2.5 s everywhere, too noisy to rank.
+- The trickle was planned with 120 objects. The computer that uploaded them went down after 97.
+- Not tested: what happens to duplicates when the forwarder fails halfway through an object. floe has a ledger for that;
+  this forwarder does not.
 
 ## After: raw numbers (one commit per batch)
 

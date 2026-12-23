@@ -9,7 +9,7 @@
 
 **floe** es un conjunto de Lambdas en Rust, open source, que toma los logs que AWS deja en S3 (CloudTrail primero; después VPC Flow Logs, ALB y S3 access logs), los convierte a Parquet y los registra en una tabla **Apache Iceberg**. El catálogo puede ser S3 Tables, Glue o cualquier catálogo REST.
 
-**El argumento:** hacer lo mismo que Security Lake o Firehose a una fracción del costo, sin depender de un servicio administrado y con un benchmark público y reproducible que lo demuestre. A diferencia de Matano, que necesitaba la JVM para hacer el commit a Iceberg, floe es **Rust de punta a punta**.
+**El argumento:** hacer lo mismo que Security Lake o Firehose sin pagar por GB (medido contra Firehose: mucho más barato con archivos grandes, parejo con archivos chicos; ver `benchmark.md`), sin depender de un servicio administrado y con un benchmark público y reproducible que lo demuestre. A diferencia de Matano, que necesitaba la JVM para hacer el commit a Iceberg, floe es **Rust de punta a punta**.
 
 **El nombre:** un *floe* es un témpano chico que flota a la deriva. Es un pedazo de iceberg (el formato) que viaja con el flujo (el streaming de eventos). Es corto y sirve como nombre de binario (`floe-ingest`, `floe-commit`).
 Alternativas: `trailberg`, `calving` (cuando un glaciar suelta un iceberg), `ferroflow`.
@@ -62,7 +62,7 @@ Qué reusamos (Apache 2.0, manteniendo el aviso): el mapeo de campos de CloudTra
 
 **Lectura:** la demanda existe (las estrellas de Matano lo prueban) y el hueco open source quedó libre. El riesgo es que AWS lo cubra de forma administrada con CloudWatch. Por eso el benchmark tiene que incluir a CloudWatch.
 
-**Conclusión honesta:** contra Security Lake o Firehose, cualquier Lambda gana. Contra Python, Rust gana en latencia, memoria y cold start, pero en plata ahorra centavos o pocos dólares. El valor del proyecto está en hacerlo bien: commits concurrentes, archivos chicos, idempotencia, compactación y un benchmark serio.
+**Conclusión honesta:** contra servicios que cobran por GB, una Lambda gana cuando los archivos son grandes. Con archivos de unos 22 KB, Firehose costó lo mismo o un poco menos (medido el 22/12/2026, `benchmark.md`). Contra Security Lake no se midió. Contra Python, Rust gana en latencia, memoria y cold start, pero en plata ahorra centavos o pocos dólares. El valor del proyecto está en hacerlo bien: commits concurrentes, archivos chicos, idempotencia, compactación y un benchmark serio.
 
 ---
 
