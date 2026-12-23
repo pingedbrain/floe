@@ -24,6 +24,10 @@ variable "lambda_zip_path" {
   description = "Path to the cargo-lambda bootstrap zip (arm64, provided.al2023)."
   type        = string
   default     = "../../target/lambda/floe/bootstrap.zip"
+  validation {
+    condition     = fileexists(var.lambda_zip_path)
+    error_message = "No file at lambda_zip_path. Build it (cargo lambda build --release --arm64 -p floe --output-format zip) or download floe-<tag>-lambda-arm64.zip from a release, and set lambda_zip_path to it."
+  }
 }
 
 variable "lambda_memory_mb" {

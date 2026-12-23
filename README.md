@@ -77,11 +77,13 @@ version. Each row also carries `_floe_source_key` (the S3 object it came from) a
 
 ## Install without compiling
 
-Each release (tag `v*`) has the CLI for linux x86_64, linux arm64 and macOS arm64, the Lambda zip
-(arm64) and `SHA256SUMS`. Check the checksums before you use a file:
+**From 0.2.0 on, not published yet:** 0.1.0 has no files to download, so for now build from source, as in
+the [Quickstart](#quickstart-aws-terraform). Each release (tag `v*`) will have the CLI for linux x86_64,
+linux arm64 and macOS arm64, the Lambda zip (arm64) and `SHA256SUMS`. Check the checksums before you use a
+file:
 
 ```bash
-TAG=v0.2.0   # a published release
+TAG=v0.2.0   # and use the Terraform code of the same tag
 gh release download "$TAG" --repo pingedbrain/floe --pattern 'floe-*x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf "floe-$TAG-x86_64-unknown-linux-gnu.tar.gz" && ./floe --help
@@ -92,11 +94,12 @@ macOS use `shasum -a 256 -c SHA256SUMS`.
 
 ## Quickstart (AWS, Terraform)
 
-Requirements: Terraform >= 1.9 and AWS credentials for the target account. To build from source
-instead: Rust 1.95, `cargo-lambda`, and `zig` on PATH (arm64 cross link).
+Requirements: Terraform >= 1.9 and AWS credentials for the target account. To build from source:
+Rust 1.95, `cargo-lambda`, and `zig` on PATH (arm64 cross link).
 
 ```bash
-# 1. Lambda bootstrap (arm64, provided.al2023), from the release or built locally
+# 1. The Lambda package (arm64, provided.al2023). Built here, or from a release:
+#    then pass -var lambda_zip_path=/path/to/floe-<tag>-lambda-arm64.zip below
 cargo lambda build --release --arm64 -p floe --output-format zip
 
 # 2. Infrastructure: floe creates the logs bucket, no CloudTrail trail by default
@@ -111,6 +114,23 @@ created. Full variable list and the destroy procedure are in
 `force_destroy` is true (default false), so empty them or pass `-var force_destroy=true` on a
 throwaway stack. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
 creates it, not Terraform).
+
+### Check that it works
+
+The Lambda creates the table, empty, about a minute after the apply. The first events depend on
+CloudTrail, which delivers every 5 minutes or so: in a clean install they could be queried 5 minutes after
+the apply finished.
+
+In the Athena console choose the workgroup `floe-maintenance` (output `athena_workgroup`): it already has a
+place for query results. The default workgroup, `primary`, usually does not, and answers
+`No output location provided`.
+
+```sql
+SELECT count(*) AS events, max(event_time) AS last_event FROM floe.cloudtrail;
+```
+
+Nothing after 15 minutes? Look at the Lambda's log, `/aws/lambda/floe-ingest`, and at the dead-letter
+queue (output `dlq_url`).
 
 ### Objects that S3 never notified
 
@@ -197,7 +217,7 @@ floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$Q
 - Several accounts in one bucket: each account's trail writes its own `AWSLogs/<account>/` (or
   organization) folder, so one floe stack reads them all.
 
-Query it:
+Query it, in the workgroup from [Check that it works](#check-that-it-works):
 
 ```sql
 SELECT event_time, user_identity.arn, event_name, error_code

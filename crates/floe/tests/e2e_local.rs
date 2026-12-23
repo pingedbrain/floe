@@ -1947,8 +1947,8 @@ async fn an_overwritten_object_is_not_taken_as_its_earlier_content() {
     let deps = merging_deps(Arc::new(MemoryLedger::default()), &ns).await;
     let messages = small_messages(&deps, 2).await;
     assert!(failed_ids(&handle(&deps, event_of(&messages)).await).is_empty());
-    // S3 says when an object was written in whole seconds.
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // Longer than the margin between the clocks of S3 and floe.
+    tokio::time::sleep(std::time::Duration::from_millis(6500)).await;
     let key = object_of(&messages[0].1).key;
     let body = put_sized(&deps, &key, gzip(&fifty_record_object())).await;
     let out = handle(&deps, sqs_event(&[("new", marked(&body))])).await;

@@ -33,6 +33,11 @@ output "glue_database" {
   value = aws_glue_catalog_database.floe.name
 }
 
+output "athena_workgroup" {
+  description = "Athena workgroup with a place for query results. Null unless maintenance_enabled = true."
+  value       = one(aws_athena_workgroup.maintenance[*].name)
+}
+
 output "lambda_name" {
   value = aws_lambda_function.ingest.function_name
 }

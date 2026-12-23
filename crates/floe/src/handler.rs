@@ -329,11 +329,19 @@ async fn known_objects(deps: &Deps, base: &Table, jobs: &[Job]) -> Result<HashSe
             Err(e) => return Err(format!("head {}: {e}", object.key)),
         };
         // Gone, so there is nothing else to ingest, or not written again since those rows.
-        if written.is_none_or(|s| s <= at_us / 1_000_000) {
+        if written.is_none_or(|s| !written_after(s, at_us)) {
             known.insert(name(object));
         }
     }
     Ok(known)
+}
+
+/// Whether S3 wrote an object (s) after rows with its key were ingested (µs), so they are of an earlier
+/// content. S3 gives whole seconds, rounded, by its own clock: an object ingested right after its upload
+/// can look up to a second newer than its rows (seen in AWS).
+fn written_after(written_s: i64, ingested_us: i64) -> bool {
+    const MARGIN_US: i64 = 5_000_000;
+    written_s * 1_000_000 > ingested_us + MARGIN_US
 }
 
 /// Fills groups in order, up to `total` bytes each. `sizes` are (job, bytes).
@@ -576,6 +584,15 @@ mod tests {
         assert_eq!(skip_reason(KeyClass::SkipInsight), Some("insight"));
         assert_eq!(skip_reason(KeyClass::SkipOther), Some("other"));
         assert_eq!(skip_reason(KeyClass::Ingest), None);
+    }
+
+    /// The times of an object ingested twice in AWS: rows at 15:24:49.85, LastModified 15:24:50.
+    #[test]
+    fn an_object_ingested_right_after_its_upload_is_not_a_later_content() {
+        let written = 1_798_039_490;
+        assert!(!written_after(written, 1_798_039_489_851_901));
+        assert!(!written_after(written, 1_798_039_520_000_000));
+        assert!(written_after(written, 1_798_039_480_000_000));
     }
 
     #[test]

@@ -501,7 +501,7 @@ No hay escrituras ni lecturas de más en DynamoDB: el ledger guarda la misma `pa
 | Se apaga la opción con objetos pendientes | El reintento usa la ruta que está en el ledger, con la opción prendida o no |
 | Memoria | Se juntan hasta 1/25 de la memoria disponible en bytes comprimidos. Si descomprimidos no entran, van solos |
 
-**Sin ledger.** El nombre de un archivo compartido no dice qué objetos tiene. Reconcile y `full_duplicate_check` buscan también en `_floe_source_key`, solo en esa columna y en los días cercanos a la entrega. La fila tiene la clave y no el ETag: solo cuenta si se ingirió después de la última escritura del objeto (`HeadObject`), así un contenido nuevo bajo la misma clave no se da por cargado.
+**Sin ledger.** El nombre de un archivo compartido no dice qué objetos tiene. Reconcile y `full_duplicate_check` buscan también en `_floe_source_key`, solo en esa columna y en los días cercanos a la entrega. La fila tiene la clave y no el ETag: solo cuenta si se ingirió después de la última escritura del objeto (`HeadObject`), así un contenido nuevo bajo la misma clave no se da por cargado. Con 5 segundos de margen: S3 redondea a segundos y usa otro reloj, y sin margen 4 de 2.000 objetos cargados apenas subidos se repitieron en AWS (23/12/2026).
 
 **Límite.** Una versión de floe sin esta opción no entiende una entrada pendiente que apunta a un archivo compartido: escribiría el objeto solo en esa ruta. Antes de volver atrás hay que apagar la opción y vaciar la cola y la DLQ.
 
