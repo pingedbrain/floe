@@ -83,83 +83,115 @@ struct Root<'a> {
     records: Option<Vec<Record<'a>>>,
 }
 
-/// One CloudTrail record, read in one pass over the input (see its `Deserialize`).
-#[derive(Default)]
-struct Record<'a> {
-    event_id: Option<Str<'a>>,
-    event_time: Option<Str<'a>>,
-    event_version: Option<Str<'a>>,
-    event_source: Option<Str<'a>>,
-    event_name: Option<Str<'a>>,
-    aws_region: Option<Str<'a>>,
-    source_ip_address: Option<Str<'a>>,
-    user_agent: Option<Str<'a>>,
-    error_code: Option<Str<'a>>,
-    error_message: Option<Str<'a>>,
-    request_id: Option<Str<'a>>,
-    shared_event_id: Option<Str<'a>>,
-    read_only: Option<bool>,
-    management_event: Option<bool>,
-    event_type: Option<Str<'a>>,
-    event_category: Option<Str<'a>>,
-    recipient_account_id: Option<Str<'a>>,
-    user_identity: Option<UserIdentity<'a>>,
-    resources: Option<Vec<Resource<'a>>>,
-    tls_details: Option<TlsDetails<'a>>,
-    // Kept as the original bytes: no re-serialization, no reordering.
-    request_parameters: Option<&'a RawValue>,
-    response_elements: Option<&'a RawValue>,
-    additional_event_data: Option<&'a RawValue>,
-    /// Keys without a column, for `_floe_extra`.
-    extra: Vec<(Str<'a>, &'a RawValue)>,
-}
+/// Keys without a column and their original bytes, for `_floe_extra`.
+type Extra<'a> = Vec<(Str<'a>, &'a RawValue)>;
 
-/// By hand, not derived: `#[serde(flatten)]` for the unknown keys buffers the values, which breaks
-/// `RawValue`. A repeated key keeps its last value.
-impl<'de: 'a, 'a> Deserialize<'de> for Record<'a> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct RecordVisitor;
-        impl<'de> Visitor<'de> for RecordVisitor {
-            type Value = Record<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a CloudTrail record")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Record<'de>, A::Error> {
-                let mut r = Record::default();
-                while let Some(key) = map.next_key::<Str<'de>>()? {
-                    match key.get() {
-                        "eventID" => r.event_id = map.next_value()?,
-                        "eventTime" => r.event_time = map.next_value()?,
-                        "eventVersion" => r.event_version = map.next_value()?,
-                        "eventSource" => r.event_source = map.next_value()?,
-                        "eventName" => r.event_name = map.next_value()?,
-                        "awsRegion" => r.aws_region = map.next_value()?,
-                        "sourceIPAddress" => r.source_ip_address = map.next_value()?,
-                        "userAgent" => r.user_agent = map.next_value()?,
-                        "userIdentity" => r.user_identity = map.next_value()?,
-                        "errorCode" => r.error_code = map.next_value()?,
-                        "errorMessage" => r.error_message = map.next_value()?,
-                        "requestParameters" => r.request_parameters = map.next_value()?,
-                        "responseElements" => r.response_elements = map.next_value()?,
-                        "additionalEventData" => r.additional_event_data = map.next_value()?,
-                        "requestID" => r.request_id = map.next_value()?,
-                        "sharedEventID" => r.shared_event_id = map.next_value()?,
-                        "readOnly" => r.read_only = map.next_value()?,
-                        "managementEvent" => r.management_event = map.next_value()?,
-                        "eventType" => r.event_type = map.next_value()?,
-                        "eventCategory" => r.event_category = map.next_value()?,
-                        "recipientAccountId" => r.recipient_account_id = map.next_value()?,
-                        "resources" => r.resources = map.next_value()?,
-                        "tlsDetails" => r.tls_details = map.next_value()?,
-                        _ => r.extra.push((key, map.next_value()?)),
+/// A JSON object with a field per known key, read in one pass, that keeps the unknown ones in `extra`.
+/// Not derived: `#[serde(flatten)]` for the unknown keys buffers the values, which breaks `RawValue`.
+/// A repeated key keeps its last value.
+macro_rules! object {
+    ($name:ident { $($key:literal => $field:ident: $ty:ty,)* }) => {
+        #[derive(Default)]
+        struct $name<'a> {
+            $($field: Option<$ty>,)*
+            extra: Extra<'a>,
+        }
+
+        impl<'de: 'a, 'a> Deserialize<'de> for $name<'a> {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct ObjectVisitor;
+                impl<'de> Visitor<'de> for ObjectVisitor {
+                    type Value = $name<'de>;
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        f.write_str(concat!("a CloudTrail ", stringify!($name)))
+                    }
+                    fn visit_map<A: MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut object = $name::default();
+                        while let Some(key) = map.next_key::<Str<'de>>()? {
+                            match key.get() {
+                                $($key => object.$field = map.next_value()?,)*
+                                _ => object.extra.push((key, map.next_value()?)),
+                            }
+                        }
+                        Ok(object)
                     }
                 }
-                Ok(r)
+                d.deserialize_map(ObjectVisitor)
             }
         }
-        d.deserialize_map(RecordVisitor)
-    }
+    };
 }
+
+// The `RawValue` ones are stored as the original bytes: no re-serialization, no reordering.
+object!(Record {
+    "eventID" => event_id: Str<'a>,
+    "eventTime" => event_time: Str<'a>,
+    "eventVersion" => event_version: Str<'a>,
+    "eventSource" => event_source: Str<'a>,
+    "eventName" => event_name: Str<'a>,
+    "awsRegion" => aws_region: Str<'a>,
+    "sourceIPAddress" => source_ip_address: Str<'a>,
+    "userAgent" => user_agent: Str<'a>,
+    "userIdentity" => user_identity: UserIdentity<'a>,
+    "errorCode" => error_code: Str<'a>,
+    "errorMessage" => error_message: Str<'a>,
+    "requestParameters" => request_parameters: &'a RawValue,
+    "responseElements" => response_elements: &'a RawValue,
+    "additionalEventData" => additional_event_data: &'a RawValue,
+    "requestID" => request_id: Str<'a>,
+    "sharedEventID" => shared_event_id: Str<'a>,
+    "readOnly" => read_only: bool,
+    "managementEvent" => management_event: bool,
+    "eventType" => event_type: Str<'a>,
+    "eventCategory" => event_category: Str<'a>,
+    "recipientAccountId" => recipient_account_id: Str<'a>,
+    "resources" => resources: Vec<Resource<'a>>,
+    "tlsDetails" => tls_details: TlsDetails<'a>,
+});
+
+object!(Resource {
+    "ARN" => arn: Str<'a>,
+    "accountId" => account_id: Str<'a>,
+    "type" => kind: Str<'a>,
+});
+
+object!(TlsDetails {
+    "tlsVersion" => tls_version: Str<'a>,
+    "cipherSuite" => cipher_suite: Str<'a>,
+    "clientProvidedHostHeader" => client_provided_host_header: Str<'a>,
+});
+
+object!(UserIdentity {
+    "type" => kind: Str<'a>,
+    "principalId" => principal_id: Str<'a>,
+    "arn" => arn: Str<'a>,
+    "accountId" => account_id: Str<'a>,
+    "accessKeyId" => access_key_id: Str<'a>,
+    "userName" => user_name: Str<'a>,
+    "invokedBy" => invoked_by: Str<'a>,
+    "sessionContext" => session_context: SessionContext<'a>,
+});
+
+object!(SessionContext {
+    "attributes" => attributes: Attributes<'a>,
+    "sessionIssuer" => session_issuer: Issuer<'a>,
+});
+
+object!(Attributes {
+    "mfaAuthenticated" => mfa_authenticated: Str<'a>,
+    "creationDate" => creation_date: Str<'a>,
+});
+
+object!(Issuer {
+    "type" => kind: Str<'a>,
+    "principalId" => principal_id: Str<'a>,
+    "arn" => arn: Str<'a>,
+    "accountId" => account_id: Str<'a>,
+    "userName" => user_name: Str<'a>,
+});
 
 fn text<'a>(v: &'a Option<Str>) -> Option<&'a str> {
     v.as_ref().map(Str::get)
@@ -170,91 +202,78 @@ fn raw_text(v: Option<&RawValue>) -> Option<&str> {
     v.map(RawValue::get).filter(|s| *s != "null")
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Resource<'a> {
-    #[serde(borrow)]
-    #[serde(rename = "ARN")]
-    arn: Option<Str<'a>>,
-    account_id: Option<Str<'a>>,
-    #[serde(rename = "type")]
-    kind: Option<Str<'a>>,
-}
-
-/// The keys without a column as a JSON object string (sorted keys, original bytes).
-/// None when there are none.
-fn floe_extra(extra: &[(Str, &RawValue)]) -> Result<Option<String>, CoreError> {
-    let all: BTreeMap<&str, &RawValue> = extra.iter().map(|(k, v)| (k.get(), *v)).collect();
+/// `extra` plus what is left of the objects inside, as JSON object text: sorted keys, original bytes.
+/// None when nothing is left.
+fn leftover<const N: usize>(
+    extra: &Extra,
+    inside: [(&str, Option<String>); N],
+) -> Result<Option<String>, CoreError> {
+    let own = extra.iter().map(|(k, v)| (k.get(), Cow::from(v.get())));
+    let inside = inside.into_iter().filter_map(|(k, v)| Some((k, v?.into())));
+    let all: BTreeMap<&str, Cow<str>> = own.chain(inside).collect();
     let mut out = String::new();
     for (k, v) in all {
-        if !out.is_empty() {
-            out.push(',');
-        }
+        out.push(if out.is_empty() { '{' } else { ',' });
         out.push_str(&serde_json::to_string(k)?);
         out.push(':');
-        out.push_str(v.get());
+        out.push_str(&v);
     }
-    Ok((!out.is_empty()).then(|| format!("{{{out}}}")))
+    Ok((!out.is_empty()).then(|| out + "}"))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TlsDetails<'a> {
-    #[serde(borrow)]
-    tls_version: Option<Str<'a>>,
-    cipher_suite: Option<Str<'a>>,
-    client_provided_host_header: Option<Str<'a>>,
+/// Everything in the event that has no column, each key at the place it had: `_floe_extra`.
+fn floe_extra(r: &Record) -> Result<Option<String>, CoreError> {
+    let identity = match &r.user_identity {
+        Some(u) => {
+            let session = match &u.session_context {
+                Some(s) => {
+                    let attributes = s.attributes.as_ref().map(attributes_leftover);
+                    let issuer = s.session_issuer.as_ref().map(|i| leftover(&i.extra, []));
+                    let inside = [
+                        ("attributes", attributes.transpose()?.flatten()),
+                        ("sessionIssuer", issuer.transpose()?.flatten()),
+                    ];
+                    leftover(&s.extra, inside)?
+                }
+                None => None,
+            };
+            leftover(&u.extra, [("sessionContext", session)])?
+        }
+        None => None,
+    };
+    let tls = r.tls_details.as_ref().map(|t| leftover(&t.extra, []));
+    let inside = [
+        ("userIdentity", identity),
+        ("tlsDetails", tls.transpose()?.flatten()),
+        ("resources", resources_leftover(r.resources.as_deref())?),
+    ];
+    leftover(&r.extra, inside)
 }
 
-/// Known keys only: unknown keys inside userIdentity are dropped (MVP limitation).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UserIdentity<'a> {
-    #[serde(borrow)]
-    #[serde(rename = "type")]
-    kind: Option<Str<'a>>,
-    principal_id: Option<Str<'a>>,
-    arn: Option<Str<'a>>,
-    account_id: Option<Str<'a>>,
-    access_key_id: Option<Str<'a>>,
-    user_name: Option<Str<'a>>,
-    invoked_by: Option<Str<'a>>,
-    session_context: Option<SessionContext<'a>>,
+/// A creation date that the column cannot hold stays here as it came.
+fn attributes_leftover(a: &Attributes) -> Result<Option<String>, CoreError> {
+    let odd = text(&a.creation_date).filter(|d| parse_time(d).is_none());
+    let odd = odd.map(serde_json::to_string).transpose()?;
+    leftover(&a.extra, [("creationDate", odd)])
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionContext<'a> {
-    #[serde(borrow)]
-    attributes: Option<Attributes<'a>>,
-    session_issuer: Option<Issuer<'a>>,
+/// One entry per resource, `{}` for the ones with nothing left. None when none has.
+fn resources_leftover(resources: Option<&[Resource]>) -> Result<Option<String>, CoreError> {
+    let resources = resources.unwrap_or_default();
+    if resources.iter().all(|r| r.extra.is_empty()) {
+        return Ok(None);
+    }
+    let left = resources
+        .iter()
+        .map(|r| Ok(leftover(&r.extra, [])?.unwrap_or_else(|| "{}".into())))
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(Some(format!("[{}]", left.join(","))))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Attributes<'a> {
-    #[serde(borrow)]
-    mfa_authenticated: Option<Str<'a>>,
-    creation_date: Option<Str<'a>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Issuer<'a> {
-    #[serde(borrow)]
-    #[serde(rename = "type")]
-    kind: Option<Str<'a>>,
-    principal_id: Option<Str<'a>>,
-    arn: Option<Str<'a>>,
-    account_id: Option<Str<'a>>,
-    user_name: Option<Str<'a>>,
-}
-
-/// eventTime is ISO 8601 with a `Z` (or offset); stored as UTC micros.
-fn parse_event_time(s: &str) -> Result<i64, CoreError> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .map(|t| t.timestamp_micros())
-        .map_err(|e| CoreError::InvalidRecord(format!("eventTime {s:?}: {e}")))
+/// ISO 8601 with a `Z` (or offset), as UTC micros. None for anything else.
+fn parse_time(s: &str) -> Option<i64> {
+    let time = chrono::DateTime::parse_from_rfc3339(s).ok()?;
+    Some(time.timestamp_micros())
 }
 
 fn utf8<'a>(
@@ -302,7 +321,7 @@ fn struct_arr(fields: &Fields, children: Vec<ArrayRef>, valid: Vec<bool>) -> Arr
     ))
 }
 
-fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreError> {
+fn user_identity_array(recs: &[Record], dt: &DataType) -> ArrayRef {
     let uif = fields_of(dt);
     let ui: Vec<Option<&UserIdentity>> = recs.iter().map(|r| r.user_identity.as_ref()).collect();
     let sc: Vec<Option<&SessionContext>> = ui
@@ -320,12 +339,8 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
 
     let creation: Vec<Option<i64>> = at
         .iter()
-        .map(|a| {
-            a.and_then(|a| text(&a.creation_date))
-                .map(parse_event_time)
-                .transpose()
-        })
-        .collect::<Result<_, _>>()?;
+        .map(|a| a.and_then(|a| text(&a.creation_date)).and_then(parse_time))
+        .collect();
 
     let scf = child(uif, "session_context");
     let attrs = struct_arr(
@@ -353,7 +368,7 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
         sc.iter().map(Option::is_some).collect(),
     );
 
-    Ok(struct_arr(
+    struct_arr(
         uif,
         vec![
             opt_utf8(&ui, |u| text(&u.kind)),
@@ -366,7 +381,7 @@ fn user_identity_array(recs: &[Record], dt: &DataType) -> Result<ArrayRef, CoreE
             session_context,
         ],
         ui.iter().map(Option::is_some).collect(),
-    ))
+    )
 }
 
 /// Absent or null gives a NULL list; `[]` gives an empty list. Two different states.
@@ -414,7 +429,8 @@ fn records(json: &[u8]) -> Result<impl Iterator<Item = Result<Timed<'_>, CoreErr
     Ok(records.into_iter().map(|r| {
         let missing = |name| CoreError::InvalidRecord(format!("{name} missing"));
         let time = text(&r.event_time).ok_or_else(|| missing("eventTime"))?;
-        let time = parse_event_time(time)?;
+        let time = parse_time(time)
+            .ok_or_else(|| CoreError::InvalidRecord(format!("eventTime {time:?} is not a date")))?;
         if r.event_id.is_none() {
             return Err(missing("eventID"));
         }
@@ -463,10 +479,7 @@ pub fn parse_cloudtrail_by_day(
 fn build(times: Vec<i64>, recs: &[Record], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
     let n = recs.len();
     let event_times: ArrayRef = Arc::new(TimestampMicrosecondArray::from(times));
-    let extras: Vec<Option<String>> = recs
-        .iter()
-        .map(|r| floe_extra(&r.extra))
-        .collect::<Result<_, _>>()?;
+    let extras: Vec<Option<String>> = recs.iter().map(floe_extra).collect::<Result<_, _>>()?;
 
     let schema = cloudtrail_schema();
     let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
@@ -496,7 +509,7 @@ fn build(times: Vec<i64>, recs: &[Record], ctx: &RowContext) -> Result<RecordBat
             "_floe_ingested_at" => {
                 Arc::new(TimestampMicrosecondArray::from(vec![ctx.ingested_at_us; n]))
             }
-            "user_identity" => user_identity_array(recs, f.data_type())?,
+            "user_identity" => user_identity_array(recs, f.data_type()),
             "_floe_extra" => Arc::new(StringArray::from(
                 extras
                     .iter()

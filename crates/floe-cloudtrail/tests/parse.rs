@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use arrow_array::{Array, StringArray};
+use arrow_array::{Array, StringArray, cast::AsArray};
 use flate2::{Compression, write::GzEncoder};
 use floe_cloudtrail::{
     CoreError, RowContext, day_label, gunzip, parse_cloudtrail, parse_cloudtrail_by_day,
@@ -320,12 +320,79 @@ fn sin_campos_desconocidos_floe_extra_es_null() {
     assert!(extra_col(&batch).is_null(0));
 }
 
+/// `_floe_extra` of one event with these top-level fields.
+fn extra_of(fields: &str) -> Option<String> {
+    let batch = one_record(&format!(
+        r#"{{"eventID":"x","eventTime":"2026-12-17T10:00:00Z",{fields}}}"#
+    ));
+    let col = extra_col(&batch);
+    (!col.is_null(0)).then(|| col.value(0).to_string())
+}
+
 #[test]
-fn key_desconocida_dentro_de_user_identity_no_aparece_en_floe_extra() {
-    let batch = one_record(
-        r#"{"eventID":"e-4","eventTime":"2026-12-17T10:00:00Z","userIdentity":{"type":"AWSService","identityProvider":"x"}}"#,
+fn unknown_identity_fields_are_kept_where_they_were() {
+    // The shapes of the CloudTrail userIdentity reference.
+    let extra = extra_of(
+        r#""userIdentity":{"type":"IdentityCenterUser","accountId":"123456789012","onBehalfOf":{"userId":"u-1", "identityStoreArn":"arn:x"},"credentialId":"c-1",
+           "sessionContext":{"sourceIdentity":"jane","attributes":{"mfaAuthenticated":"true","newAttribute":1},"sessionIssuer":{"type":"Role","newIssuer":true}}}"#,
     );
-    assert!(extra_col(&batch).is_null(0));
+    assert_eq!(
+        extra.unwrap(),
+        concat!(
+            r#"{"userIdentity":{"credentialId":"c-1","onBehalfOf":{"userId":"u-1", "identityStoreArn":"arn:x"},"#,
+            r#""sessionContext":{"attributes":{"newAttribute":1},"sessionIssuer":{"newIssuer":true},"sourceIdentity":"jane"}}}"#
+        )
+    );
+}
+
+#[test]
+fn unknown_fields_of_tls_details_and_resources_are_kept() {
+    assert_eq!(
+        extra_of(
+            r#""zeta":1,"tlsDetails":{"tlsVersion":"TLSv1.3","keyExchange":"X25519MLKEM768"}"#
+        )
+        .unwrap(),
+        r#"{"tlsDetails":{"keyExchange":"X25519MLKEM768"},"zeta":1}"#
+    );
+    // One entry per resource, so the position says which one it belongs to.
+    assert_eq!(
+        extra_of(
+            r#""resources":[{"ARN":"arn:a"},{"type":"AWS::S3::Object","ARNPrefix":"arn:b/"}]"#
+        )
+        .unwrap(),
+        r#"{"resources":[{},{"ARNPrefix":"arn:b/"}]}"#
+    );
+}
+
+#[test]
+fn known_fields_alone_leave_floe_extra_null() {
+    let extra = extra_of(
+        r#""userIdentity":{"type":"AssumedRole","principalId":"p","arn":"a","accountId":"1","accessKeyId":"k","userName":"u","invokedBy":"i",
+           "sessionContext":{"attributes":{"mfaAuthenticated":"false","creationDate":"2026-12-17T09:00:00Z"},"sessionIssuer":{"type":"Role","principalId":"p","arn":"a","accountId":"1","userName":"u"}}},
+           "tlsDetails":{"tlsVersion":"v","cipherSuite":"c","clientProvidedHostHeader":"h"},
+           "resources":[{"ARN":"a","accountId":"1","type":"t"}]"#,
+    );
+    assert_eq!(extra, None);
+}
+
+#[test]
+fn an_odd_session_date_is_null_and_kept_and_does_not_stop_the_file() {
+    // The format of an example in the CloudTrail userIdentity reference: not RFC 3339.
+    let batch = one_record(
+        r#"{"eventID":"d-1","eventTime":"2026-12-17T10:00:00Z","userIdentity":{"sessionContext":{"attributes":{"mfaAuthenticated":"false","creationDate":"20131102T010628Z"}}}}"#,
+    );
+    let sc = identity_col(&batch, "session_context").as_struct();
+    let attributes = sc.column_by_name("attributes").unwrap().as_struct();
+    assert!(
+        attributes
+            .column_by_name("creation_date")
+            .unwrap()
+            .is_null(0)
+    );
+    assert_eq!(
+        extra_col(&batch).value(0),
+        r#"{"userIdentity":{"sessionContext":{"attributes":{"creationDate":"20131102T010628Z"}}}}"#
+    );
 }
 
 #[test]
