@@ -38,3 +38,22 @@ fn field_ids_completos_y_unicos() {
         .collect();
     assert_eq!(sorted, expected);
 }
+
+/// docs/table.md is what people build on: a column that is not there, or is not there with its type, is a
+/// broken promise.
+#[test]
+fn every_column_is_documented_with_its_type() {
+    let doc = include_str!("../../../docs/table.md");
+    for f in cloudtrail_schema().fields() {
+        let ty = match f.data_type() {
+            DataType::Utf8 => "string",
+            DataType::Boolean => "boolean",
+            DataType::Timestamp(..) => "timestamp",
+            DataType::Struct(_) => "struct",
+            DataType::List(_) => "array of struct",
+            other => panic!("{other} has no name in the document"),
+        };
+        let row = format!("| `{}` | {ty}", f.name());
+        assert!(doc.contains(&row), "docs/table.md has no row {row}");
+    }
+}

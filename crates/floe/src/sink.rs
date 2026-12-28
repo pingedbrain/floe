@@ -57,6 +57,10 @@ const COMMIT_RETRY_PROPS: [(&str, &str); 5] = [
     ("commit.retry.total-timeout-ms", "120000"),
 ];
 
+/// Table property that says which columns to expect (docs/table.md). Goes up when a column is added. A
+/// table without it is from before 0.3 and has version 1.
+const SCHEMA_VERSION: &str = "1";
+
 #[derive(Debug, thiserror::Error)]
 pub enum SinkError {
     #[error("config: {0}")]
@@ -573,6 +577,7 @@ async fn ensure_table(
                 .properties(
                     COMMIT_RETRY_PROPS
                         .iter()
+                        .chain([&("floe.schema-version", SCHEMA_VERSION)])
                         .map(|(k, v)| (k.to_string(), v.to_string()))
                         .collect::<HashMap<_, _>>(),
                 )

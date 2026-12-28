@@ -1236,6 +1236,7 @@ async fn new_table_has_commit_retry_properties() {
         props.get("commit.retry.min-wait-ms"),
         Some(&"100".to_string())
     );
+    assert_eq!(props.get("floe.schema-version"), Some(&"1".to_string()));
 }
 
 // Duplicate check against commits made after the batch started (docs/design.md 8.8).
