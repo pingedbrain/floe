@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The trail that floe creates signs its files (`enable_log_file_validation`), so you can prove later that nobody changed them. CloudTrail adds one small digest file per hour and region; floe skips them.
+- The Lambda's role can write only under `warehouse/`, not in the whole bucket.
+- The README is short. The details moved to `docs/`: [running floe](docs/guide.md), [cost](docs/cost.md), [limits](docs/limits.md) and [the comparison](docs/comparison.md).
+
 ## [0.3.0] - 2026-12-28
 
 Nothing fails in silence, and nothing in an event is dropped.

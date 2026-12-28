@@ -6,4 +6,4 @@ Say which version you use and how to reproduce it. Please leave out real log dat
 
 One person maintains floe in their free time. There is no guaranteed response time.
 
-Fixes go in the latest version only. floe is pre-release: read the [limits](README.md#limits) before you depend on it.
+Fixes go in the latest version only. floe is pre-release: read the [limits](docs/limits.md) before you depend on it.

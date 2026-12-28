@@ -164,3 +164,26 @@ run "invalid_lookback" {
 
   expect_failures = [var.reconcile_lookback_days]
 }
+
+run "the_lambda_writes_only_the_warehouse_prefix" {
+  command = apply
+
+  variables {
+    source_bucket = null
+    source_events = null
+    create_trail  = true
+  }
+
+  assert {
+    condition     = endswith(one(one([for s in data.aws_iam_policy_document.lambda.statement : s.resources if s.sid == "Warehouse"])), "/warehouse/*")
+    error_message = "The Lambda may write outside warehouse/."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.lambda.statement : s if contains(s.actions, "s3:PutObject") || contains(s.actions, "s3:DeleteObject")]) == 1
+    error_message = "Only the Warehouse statement may write or delete objects."
+  }
+  assert {
+    condition     = aws_cloudtrail.this[0].enable_log_file_validation
+    error_message = "The trail that floe creates must sign its files."
+  }
+}

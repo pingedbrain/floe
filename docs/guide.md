@@ -1,0 +1,118 @@
+# Running floe
+
+## Install without compiling
+
+Each release from 0.2.0 on has the CLI for linux x86_64, linux arm64 and macOS arm64, the Lambda zip
+(arm64) and `SHA256SUMS`. Check the checksums before you use a file:
+
+```bash
+TAG=v0.3.0   # and use the Terraform code of the same tag
+gh release download "$TAG" --repo pingedbrain/floe --pattern 'floe-*x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf "floe-$TAG-x86_64-unknown-linux-gnu.tar.gz" && ./floe --help
+```
+
+The Lambda zip (`floe-$TAG-lambda-arm64.zip`) is what Terraform's `lambda_zip_path` points at. On
+macOS use `shasum -a 256 -c SHA256SUMS`.
+
+## Objects that S3 never notified
+
+S3 can miss a notification and does not resend it. A new one can take about five minutes to start
+working (AWS documents that for EventBridge; we also saw it with the direct queue): in a live test, an
+object written three minutes after the notification was created never produced a message, and no queue
+or DLQ alarm can see that.
+
+So once a day (05:00 UTC) the same Lambda lists the last two days and today, looks every object up in
+the ledger, and queues the ones that have no entry (`reconcile_enabled`, on by default). Nothing to run
+by hand: an object missed today is in the table after the next run.
+
+- Objects under an hour old wait for the next run.
+- A run that cannot check the whole window fails, and the `ingest-errors` alarm fires. The counts are in
+  the log: `ReconcileListed`, `ReconcileMissing`, `ReconcilePending` and others.
+- It is not a backfill: anything missed before the window needs
+  [`floe backfill`](#backfill-objects-that-already-exist).
+
+## When something fails
+
+Set `alarm_sns_topic_arn` and floe tells you. Each alarm says what to look at, and notifies again when it is over.
+
+| Alarm | What happened |
+|---|---|
+| `floe-ingest-dlq-not-empty` | A file failed five times. floe tries it again every day, for as long as it takes, and the alarm stays on until it is in the table. |
+| `floe-no-logs` | Almost no files in 24 hours: the trail was stopped, or the bucket's events do not arrive (`no_logs_alarm_enabled`). |
+| `floe-ingest-stuck` | Files wait and the Lambda does not take them. |
+| `floe-ingest-errors` | The Lambda crashed, or the daily check could not finish. |
+| `floe-maintenance-failed-dml`, `-ddl` | `VACUUM` (dml) or `OPTIMIZE` (ddl) failed. No event is lost, but cost grows. |
+| `floe-schedule-failed` | A daily job could not start. |
+
+## Existing bucket
+
+If CloudTrail already writes to a bucket you own, point floe at it. floe then never creates, changes
+or destroys that bucket. In `terraform.tfvars`, without `create_trail`, pick how its object events reach the
+queue:
+
+```hcl
+source_bucket = "my-logs"
+
+# sns: the bucket's notifications already go to a topic; the queue subscribes (raw delivery)
+source_events        = "sns"
+source_sns_topic_arn = "arn:aws:sns:us-east-2:123456789012:my-topic"
+
+# or eventbridge: an EventBridge rule on the bucket. Enable EventBridge on the bucket first, keeping its
+# other notifications (see deploy/terraform/README.md for the put-bucket-notification-configuration steps)
+# source_events = "eventbridge"
+
+# or s3: floe OWNS the bucket's notifications. This REPLACES every notification on my-logs.
+# source_events = "s3"
+```
+
+A bucket that is not floe's needs an explicit `source_events`. Only `s3` touches its notifications.
+Keys with `+` or `%` work in all three modes. `source_prefix` (default `AWSLogs/`) scopes the
+notification filter and the IAM read policy.
+
+The first daily run also ingests what the bucket already has from the last two days: those objects have
+no ledger entry either. If you do not want that, apply with `reconcile_enabled=false` and turn it on
+three days later. A bucket in another account must allow floe to list it, or every run fails:
+see [`deploy/terraform/README.md`](../deploy/terraform/README.md).
+
+## Backfill: objects that already exist
+
+`floe backfill` sends one synthetic S3 notification per existing CloudTrail object to the backfill
+queue (`backfill_queue_url`). The same Lambda ingests them, with a concurrency cap of 2. The queue and
+its consumer exist only with `backfill_enabled = true` (off by default, because an idle consumer polls
+SQS all the time). Turn it off again when the queue is empty.
+
+Add `backfill_enabled = true` to your `terraform.tfvars`, and then:
+
+```bash
+terraform -chdir=deploy/terraform apply
+QUEUE=$(terraform -chdir=deploy/terraform output -raw backfill_queue_url)
+floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE" --dry-run
+floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE"   # asks first
+```
+
+- `--from` and `--to` are inclusive UTC days of the CloudTrail delivery folder in the key
+  (`.../CloudTrail/<region>/YYYY/MM/DD/`), not the `eventTime` inside the file.
+- The report gives object count, compressed size, and an estimate of duration and cost. The
+  estimate comes from one benchmark run with small synthetic objects ([`docs/benchmark.md`](benchmark.md)).
+  It is not exact.
+- Objects in GLACIER or DEEP_ARCHIVE cannot be read. They are counted and not sent.
+- Objects that floe 0.1.0 ingested are not in the ledger under their current key: set
+  `full_duplicate_check = true` while you backfill over them (see [Limits](limits.md)).
+- If the queue accepts nothing from the first batch, the command stops and says so.
+- A re-run is safe: the ledger skips objects already committed. Rejected sends are retried a few
+  times; the command exits non-zero with the count of notifications not sent.
+- Organization trails (`AWSLogs/<org-id>/<account>/CloudTrail/...`) and custom prefixes (`--prefix`)
+  are discovered automatically.
+
+## KMS and other accounts
+
+- `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account
+  needs a key policy that allows the `lambda_role_arn` output to decrypt.
+- Source bucket in another account: add the `source_bucket_policy_statement` output to that bucket's
+  policy. The Lambda role then reads through that policy. No assume-role code. For `sns`, the topic
+  policy must let your account subscribe. **Not tested across real accounts.** `eventbridge` and `s3`
+  are same-account only; the module does not check this at plan time.
+- Several accounts in one bucket: each account's trail writes its own `AWSLogs/<account>/` (or
+  organization) folder, so one floe stack reads them all.
+

@@ -134,7 +134,7 @@ resource "aws_cloudtrail" "this" {
   s3_bucket_name                = aws_s3_bucket.logs[0].id
   is_multi_region_trail         = var.trail_multi_region
   include_global_service_events = var.trail_multi_region
-  enable_log_file_validation    = false
+  enable_log_file_validation    = true # Proves later that nobody changed a file. floe skips the digests.
 
   event_selector {
     read_write_type           = "All"
@@ -424,9 +424,10 @@ data "aws_iam_policy_document" "lambda" {
   }
 
   statement {
+    # DeleteObject: iceberg-rust removes the Parquet it just wrote when it has no rows (a log file with no events).
     sid       = "Warehouse"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.warehouse.arn}/*"]
+    resources = ["${aws_s3_bucket.warehouse.arn}/warehouse/*"]
   }
 
   statement {
