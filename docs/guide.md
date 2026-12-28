@@ -6,7 +6,7 @@ Each release from 0.2.0 on has the CLI for linux x86_64, linux arm64 and macOS a
 (arm64) and `SHA256SUMS`. Check the checksums before you use a file:
 
 ```bash
-TAG=v0.3.0   # and use the Terraform code of the same tag
+TAG=v0.4.0   # and use the Terraform code of the same tag
 gh release download "$TAG" --repo pingedbrain/floe --pattern 'floe-*x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf "floe-$TAG-x86_64-unknown-linux-gnu.tar.gz" && ./floe --help

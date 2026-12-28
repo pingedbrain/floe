@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "floe"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "floe-cloudtrail"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

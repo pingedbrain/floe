@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+A second source: GuardDuty findings, next to CloudTrail.
+
+Tried in AWS on 28 Dec 2026 with two new stacks: every finding and every event was in its table once, before and after the daily maintenance, and the daily check found the one file that S3 never notified. Not tried: findings that are not samples, a bucket that GuardDuty already exports to, and the upgrade of a running 0.3.
+
 ### Added
 
 - **GuardDuty findings.** With `log_source = "guardduty"` a floe stack ingests what GuardDuty exports to S3 into a table of its own, with the same ledger, retries, daily check and alarms. `create_guardduty_export` makes the bucket, the KMS key and the export. See [the guide](docs/guide.md#guardduty-findings) and [the columns](docs/table.md#guardduty).
@@ -14,10 +20,13 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - `table_name` is null by default and means the name of the source. A CloudTrail stack keeps its table, `cloudtrail`.
-
 - The trail that floe creates signs its files (`enable_log_file_validation`), so you can prove later that nobody changed them. CloudTrail adds one small digest file per hour and region; floe skips them.
 - The Lambda's role can write only under `warehouse/`, not in the whole bucket.
 - The README is short. The details moved to `docs/`: [running floe](docs/guide.md), [cost](docs/cost.md), [limits](docs/limits.md) and [the comparison](docs/comparison.md).
+
+### Upgrade from 0.3
+
+Change `lambda_zip_path` to the new zip and run `terraform apply`. The table, the ledger and the queues stay. The trail and the Lambda's role change in place.
 
 ## [0.3.0] - 2026-12-28
 
