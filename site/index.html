@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>floe: AWS logs as an Apache Iceberg table</title>
-<meta name="description" content="floe turns the CloudTrail logs AWS leaves in S3 into one Apache Iceberg table in your own account. Open source, serverless, written in Rust.">
+<meta name="description" content="floe turns the CloudTrail logs and GuardDuty findings AWS leaves in S3 into Apache Iceberg tables in your own account. Open source, serverless, written in Rust.">
 <meta name="theme-color" content="#04222b">
 <meta property="og:type" content="website">
 <meta property="og:title" content="floe: AWS logs as an Apache Iceberg table">
@@ -116,17 +116,17 @@ WHERE  event_name = 'StopLogging'</code></pre>
       <h2>Install it.</h2>
       <p>With Terraform and the GitHub CLI. In our tests, the first events were there in five to eight minutes.</p>
       <p>This creates a new trail. Already have one? <a href="https://github.com/pingedbrain/floe#existing-bucket">Use its bucket</a>, or AWS charges for the second.</p>
-      <p>floe is a pre-release, and for now it only reads CloudTrail.</p>
+      <p>It reads <a href="https://github.com/pingedbrain/floe/blob/main/docs/guide.md#guardduty-findings">GuardDuty findings</a> too, into a table of their own. floe is a pre-release: see <a href="https://github.com/pingedbrain/floe/blob/main/docs/limits.md">what we tested</a>.</p>
     </div>
     <div class="box">
-<pre tabindex="0" aria-label="Install commands"><code id="cmd">git clone --branch v0.3.0 https://github.com/pingedbrain/floe
+<pre tabindex="0" aria-label="Install commands"><code id="cmd">git clone --branch v0.4.0 https://github.com/pingedbrain/floe
 cd floe/deploy/terraform
-gh release download v0.3.0 -R pingedbrain/floe -p '*lambda-arm64.zip'
+gh release download v0.4.0 -R pingedbrain/floe -p '*lambda-arm64.zip'
 
 cat &gt; terraform.tfvars &lt;&lt;'END'
 region          = "us-east-2"
 create_trail    = true
-lambda_zip_path = "floe-v0.3.0-lambda-arm64.zip"
+lambda_zip_path = "floe-v0.4.0-lambda-arm64.zip"
 END
 
 terraform init
