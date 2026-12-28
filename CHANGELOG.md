@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 Nothing fails in silence, and nothing in an event is dropped.
 
-Tried in AWS on 28 Dec 2026 by upgrading a running 0.2.2: a file that 0.2.2 could not read went in by itself with the first daily run, a corrupt one kept its alarm on, and the four files that S3 never notified were found. Not tried: the alarms for no logs and for a stuck queue going off (they need a day and a blocked Lambda), and a DLQ with thousands of files.
+Tried in AWS on 28 Dec 2026 by upgrading a running 0.2.2: a file that 0.2.2 could not read went in by itself with the first daily run, a corrupt one kept its alarm on, and the four files that S3 never notified were found. Not tried: the alarms for no logs and for a stuck queue going off (they need a day and a blocked Lambda), the alarm for failed files going back to OK, and a DLQ with thousands of files.
 
 ### Added
 
