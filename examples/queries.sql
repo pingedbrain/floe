@@ -86,7 +86,7 @@ WHERE version = 1
 ORDER BY severity DESC, last_seen DESC;
 
 -- 8. What else did that access key do? Findings joined with CloudTrail
-SELECT DISTINCT g.type, c.event_time, c.event_source, c.event_name, c.source_ip_address, c.error_code
+SELECT DISTINCT g.type, c.event_id, c.event_time, c.event_source, c.event_name, c.source_ip_address, c.error_code
 FROM floe_guardduty.guardduty g
 JOIN floe.cloudtrail c
   ON c.user_identity.access_key_id = json_extract_scalar(g.resource, '$.accessKeyDetails.accessKeyId')

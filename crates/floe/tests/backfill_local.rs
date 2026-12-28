@@ -12,6 +12,7 @@ use aws_lambda_events::event::sqs::SqsEvent;
 use aws_sdk_s3::primitives::ByteStream;
 use chrono::NaiveDate;
 use floe::Config;
+use floe::Source;
 use floe::backfill::{self, BackfillArgs, Queue, Sender};
 use floe::handler::handle;
 use floe::ledger::MemoryLedger;
@@ -125,6 +126,13 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     )
     .await;
 
+    // Of another source: only sent when asked for it.
+    put(
+        "AWSLogs/123456789012/GuardDuty/us-east-1/2026/12/17/finding.jsonl.gz",
+        gzip(b""),
+    )
+    .await;
+
     let s3 = s3_client(Some(ENDPOINT)).await;
     let args = BackfillArgs {
         bucket: bucket.clone(),
@@ -160,6 +168,13 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     assert_eq!(found.listed, 2);
     assert_eq!(found.to_send, 2);
     assert_eq!(found.skipped_digest, 0);
+
+    let findings = BackfillArgs {
+        source: Source::GuardDuty,
+        ..args.clone()
+    };
+    let found = backfill::scan(&s3, &findings).await.unwrap();
+    assert_eq!((found.region_folders, found.to_send), (1, 1));
 
     let queue = Capture::default();
     let sender = Sender {
