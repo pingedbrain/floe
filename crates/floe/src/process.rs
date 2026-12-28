@@ -11,9 +11,7 @@ use aws_sdk_s3::config::{Credentials, Region};
 use futures::stream::{self, StreamExt};
 use uuid::Uuid;
 
-use floe_cloudtrail::{
-    RowContext, gunzip, parse_cloudtrail, parse_cloudtrail_by_day, unzipped_size,
-};
+use floe_cloudtrail::{RowContext, Source, gunzip, unzipped_size};
 use tokio::sync::Semaphore;
 
 use crate::handler::ObjectRef;
@@ -82,6 +80,7 @@ pub enum ProcessError {
 }
 
 pub struct Deps {
+    pub source: Source,
     pub s3: aws_sdk_s3::Client,
     pub ledger: Arc<dyn Ledger>,
     pub sink: Sink,
@@ -107,6 +106,7 @@ impl Deps {
         let sink = Sink::from_config(&cfg).await?;
         let memory_permits = memory_permits(cfg.memory_mb);
         Ok(Self {
+            source: cfg.source,
             memory: Semaphore::new(memory_permits as usize),
             memory_permits,
             s3,
@@ -284,7 +284,7 @@ pub async fn prepare_object(
 
     let permits = deps.memory.acquire_many(unzipped_kb(&body));
     let _permit = permits.await.expect("the semaphore is never closed");
-    let parts = parse(layout, &body, key, ingested_at_us)?;
+    let parts = parse(deps.source, layout, &body, key, ingested_at_us)?;
     let rows = row_count(&parts);
     if rows == 0 {
         deps.ledger.complete(&pk).await?;
@@ -378,7 +378,7 @@ pub async fn prepare_merged(
     let mut all = Vec::new();
     for (i, ingested_at_us, body) in read {
         let o = objects[i];
-        let parts = parse(layout, &body, &o.key, ingested_at_us)?;
+        let parts = parse(deps.source, layout, &body, &o.key, ingested_at_us)?;
         if row_count(&parts) == 0 {
             deps.ledger.complete(&pk(o)).await?;
             members[i] = Member::Done(Outcome::Ingested { rows: 0 });
@@ -435,6 +435,7 @@ fn unzipped_kb(body: &[u8]) -> u32 {
 
 /// The rows of an object by day. An unpartitioned table has one part.
 fn parse(
+    source: Source,
     layout: Layout,
     body: &[u8],
     key: &str,
@@ -446,8 +447,8 @@ fn parse(
         ingested_at_us,
     };
     match layout {
-        Layout::Unpartitioned => Ok(vec![(0, parse_cloudtrail(&json, &ctx)?)]),
-        Layout::Day => parse_cloudtrail_by_day(&json, &ctx),
+        Layout::Unpartitioned => Ok(vec![(0, source.parse(&json, &ctx)?)]),
+        Layout::Day => source.parse_by_day(&json, &ctx),
     }
 }
 

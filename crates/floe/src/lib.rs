@@ -1,4 +1,5 @@
 //! Lambda handler, ledger and Iceberg sink.
+pub use floe_cloudtrail::Source;
 use sha2::{Digest, Sha256};
 
 pub mod backfill;
@@ -49,6 +50,8 @@ pub enum LedgerKind {
 /// Runtime settings from env vars (design §6). Defaults are local-friendly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    /// Which logs this function ingests. One table each, so one function each.
+    pub source: Source,
     pub catalog: CatalogKind,
     pub rest_uri: String,
     pub warehouse: Option<String>,
@@ -97,14 +100,19 @@ impl Config {
             "false" => Ok(false),
             other => Err(format!("{name} must be true or false, got {other}")),
         };
+        let source = match get("FLOE_SOURCE") {
+            None => Source::default(),
+            Some(name) => name.parse().map_err(|e| format!("FLOE_SOURCE {e}"))?,
+        };
         let memory_mb = get("AWS_LAMBDA_FUNCTION_MEMORY_SIZE").and_then(|m| m.parse().ok());
         Ok(Config {
+            source,
             memory_mb: memory_mb.unwrap_or(512),
             catalog,
             rest_uri: get("FLOE_REST_URI").unwrap_or_else(|| "http://localhost:8181".into()),
             warehouse,
             namespace: get("FLOE_NAMESPACE").unwrap_or_else(|| "floe".into()),
-            table: get("FLOE_TABLE").unwrap_or_else(|| "cloudtrail".into()),
+            table: get("FLOE_TABLE").unwrap_or_else(|| source.default_table().into()),
             ledger,
             ledger_table: get("FLOE_LEDGER_TABLE").unwrap_or_else(|| "floe-ledger".into()),
             s3_endpoint: get("FLOE_S3_ENDPOINT"),
@@ -257,7 +265,20 @@ mod config_tests {
     }
 
     #[test]
+    fn guardduty_has_a_table_of_its_own() {
+        let c = cfg(&[("FLOE_SOURCE", "guardduty")]).unwrap();
+        assert_eq!(
+            (c.source, c.table.as_str()),
+            (Source::GuardDuty, "guardduty")
+        );
+        let c = cfg(&[("FLOE_SOURCE", "guardduty"), ("FLOE_TABLE", "findings")]).unwrap();
+        assert_eq!(c.table, "findings");
+        assert_eq!(cfg(&[]).unwrap().source, Source::CloudTrail);
+    }
+
+    #[test]
     fn invalid_values_are_errors() {
+        assert!(cfg(&[("FLOE_SOURCE", "vpcflow")]).is_err());
         assert!(cfg(&[("FLOE_CATALOG", "hive")]).is_err());
         assert!(cfg(&[("FLOE_LEDGER", "redis")]).is_err());
         assert!(cfg(&[("FLOE_FULL_DUPLICATE_CHECK", "yes")]).is_err());

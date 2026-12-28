@@ -101,3 +101,33 @@ pub fn cloudtrail_schema() -> SchemaRef {
         field("_floe_extra", DataType::Utf8, true, 26),
     ]))
 }
+
+/// Arrow schema of the `guardduty` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a
+/// finding as it was at `event_time`, its `updatedAt`.
+pub fn guardduty_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("id", DataType::Utf8, false, 1),
+        field("event_time", timestamp(), false, 2),
+        field("created_at", timestamp(), true, 3),
+        field("type", DataType::Utf8, true, 4),
+        field("severity", DataType::Float64, true, 5),
+        field("confidence", DataType::Float64, true, 6),
+        field("title", DataType::Utf8, true, 7),
+        field("description", DataType::Utf8, true, 8),
+        field("account_id", DataType::Utf8, true, 9),
+        field("aws_region", DataType::Utf8, true, 10),
+        field("aws_partition", DataType::Utf8, true, 11),
+        field("arn", DataType::Utf8, true, 12),
+        field("schema_version", DataType::Utf8, true, 13),
+        field("resource_type", DataType::Utf8, true, 14),
+        field("action_type", DataType::Utf8, true, 15),
+        field("finding_count", DataType::Int64, true, 16),
+        field("first_seen", timestamp(), true, 17),
+        field("last_seen", timestamp(), true, 18),
+        field("resource", DataType::Utf8, true, 19),
+        field("service", DataType::Utf8, true, 20),
+        field("_floe_source_key", DataType::Utf8, false, 21),
+        field("_floe_ingested_at", timestamp(), false, 22),
+        field("_floe_extra", DataType::Utf8, true, 23),
+    ]))
+}

@@ -1,6 +1,6 @@
 # floe: deploy/terraform
 
-Plain Terraform (no terraspace). Creates the ingest path for CloudTrail:
+Plain Terraform (no terraspace). Creates the ingest path for one source, CloudTrail or, with `log_source = "guardduty"`, [GuardDuty findings](../../docs/guide.md#guardduty-findings):
 
 Source bucket (created, or yours: see below) → object events (S3 notification, SNS or EventBridge) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 

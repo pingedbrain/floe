@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::Read;
 use std::sync::Arc;
 
-use serde::de::{MapAccess, Visitor};
+use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
@@ -18,6 +18,7 @@ use flate2::read::MultiGzDecoder;
 
 use crate::error::CoreError;
 use crate::schema::cloudtrail_schema;
+use crate::source::Source;
 
 /// Per-object values that every row of a file shares.
 pub struct RowContext {
@@ -50,7 +51,7 @@ pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
 }
 
 /// A JSON string: borrowed from the input, owned only when it has escapes.
-struct Str<'a>(Cow<'a, str>);
+pub(crate) struct Str<'a>(Cow<'a, str>);
 
 impl<'de: 'a, 'a> Deserialize<'de> for Str<'a> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -72,7 +73,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Str<'a> {
 }
 
 impl Str<'_> {
-    fn get(&self) -> &str {
+    pub(crate) fn get(&self) -> &str {
         &self.0
     }
 }
@@ -84,7 +85,7 @@ struct Root<'a> {
 }
 
 /// Keys without a column and their original bytes, for `_floe_extra`.
-type Extra<'a> = Vec<(Str<'a>, &'a RawValue)>;
+pub(crate) type Extra<'a> = Vec<(Str<'a>, &'a RawValue)>;
 
 /// A JSON object with a field per known key, read in one pass, that keeps the unknown ones in `extra`.
 /// Not derived: `#[serde(flatten)]` for the unknown keys buffers the values, which breaks `RawValue`.
@@ -92,20 +93,20 @@ type Extra<'a> = Vec<(Str<'a>, &'a RawValue)>;
 macro_rules! object {
     ($name:ident { $($key:literal => $field:ident: $ty:ty,)* }) => {
         #[derive(Default)]
-        struct $name<'a> {
+        pub(crate) struct $name<'a> {
             $($field: Option<$ty>,)*
             extra: Extra<'a>,
         }
 
-        impl<'de: 'a, 'a> Deserialize<'de> for $name<'a> {
-            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        impl<'de: 'a, 'a> serde::Deserialize<'de> for $name<'a> {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 struct ObjectVisitor;
-                impl<'de> Visitor<'de> for ObjectVisitor {
+                impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
                     type Value = $name<'de>;
-                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                        f.write_str(concat!("a CloudTrail ", stringify!($name)))
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str(concat!("a ", stringify!($name), " object"))
                     }
-                    fn visit_map<A: MapAccess<'de>>(
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
                         self,
                         mut map: A,
                     ) -> Result<Self::Value, A::Error> {
@@ -124,6 +125,7 @@ macro_rules! object {
         }
     };
 }
+pub(crate) use object;
 
 // The `RawValue` ones are stored as the original bytes: no re-serialization, no reordering.
 object!(Record {
@@ -193,18 +195,18 @@ object!(Issuer {
     "userName" => user_name: Str<'a>,
 });
 
-fn text<'a>(v: &'a Option<Str>) -> Option<&'a str> {
+pub(crate) fn text<'a>(v: &'a Option<Str>) -> Option<&'a str> {
     v.as_ref().map(Str::get)
 }
 
 /// Raw JSON object as stored text. JSON `null` and absent both give NULL.
-fn raw_text(v: Option<&RawValue>) -> Option<&str> {
+pub(crate) fn raw_text(v: Option<&RawValue>) -> Option<&str> {
     v.map(RawValue::get).filter(|s| *s != "null")
 }
 
 /// `extra` plus what is left of the objects inside, as JSON object text: sorted keys, original bytes.
 /// None when nothing is left.
-fn leftover<const N: usize>(
+pub(crate) fn leftover<const N: usize>(
     extra: &Extra,
     inside: [(&str, Option<String>); N],
 ) -> Result<Option<String>, CoreError> {
@@ -271,7 +273,7 @@ fn resources_leftover(resources: Option<&[Resource]>) -> Result<Option<String>, 
 }
 
 /// ISO 8601 with a `Z` (or offset), as UTC micros. None for anything else.
-fn parse_time(s: &str) -> Option<i64> {
+pub(crate) fn parse_time(s: &str) -> Option<i64> {
     let time = chrono::DateTime::parse_from_rfc3339(s).ok()?;
     Some(time.timestamp_micros())
 }
@@ -415,10 +417,12 @@ fn resources_array(recs: &[Record], dt: &DataType) -> ArrayRef {
     ))
 }
 
-/// A record with its validated `eventTime` in UTC micros.
-type Timed<'a> = (i64, Record<'a>);
+/// An event with its validated time in UTC micros.
+pub(crate) type Timed<T> = (i64, T);
 
-fn records(json: &[u8]) -> Result<impl Iterator<Item = Result<Timed<'_>, CoreError>>, CoreError> {
+pub(crate) fn records(
+    json: &[u8],
+) -> Result<impl Iterator<Item = Result<Timed<Record<'_>>, CoreError>>, CoreError> {
     // Checking the whole text once is faster than string by string. Bytes that are not UTF-8 go
     // through `from_slice`, which reports where.
     let root: Root = match std::str::from_utf8(json) {
@@ -440,8 +444,7 @@ fn records(json: &[u8]) -> Result<impl Iterator<Item = Result<Timed<'_>, CoreErr
 
 /// One row per element of `Records`, in order.
 pub fn parse_cloudtrail(json: &[u8], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
-    let (times, recs) = records(json)?.collect::<Result<(Vec<_>, Vec<_>), _>>()?;
-    build(times, &recs, ctx)
+    Source::CloudTrail.parse(json, ctx)
 }
 
 /// Days since 1970-01-01 (UTC) of a micros timestamp: the Iceberg `day` transform.
@@ -463,20 +466,35 @@ pub fn parse_cloudtrail_by_day(
     json: &[u8],
     ctx: &RowContext,
 ) -> Result<Vec<(i32, RecordBatch)>, CoreError> {
-    let mut by_day: BTreeMap<i32, (Vec<i64>, Vec<Record>)> = BTreeMap::new();
-    for timed in records(json)? {
-        let (time, record) = timed?;
+    Source::CloudTrail.parse_by_day(json, ctx)
+}
+
+pub(crate) fn by_day<T>(
+    events: impl Iterator<Item = Result<Timed<T>, CoreError>>,
+    build: impl Fn(Vec<i64>, &[T]) -> Result<RecordBatch, CoreError>,
+) -> Result<Vec<(i32, RecordBatch)>, CoreError> {
+    let mut by_day: BTreeMap<i32, (Vec<i64>, Vec<T>)> = BTreeMap::new();
+    for timed in events {
+        let (time, event) = timed?;
         let day = by_day.entry(event_day(time)).or_default();
         day.0.push(time);
-        day.1.push(record);
+        day.1.push(event);
     }
     by_day
         .into_iter()
-        .map(|(day, (times, recs))| Ok((day, build(times, &recs, ctx)?)))
+        .map(|(day, (times, events))| Ok((day, build(times, &events)?)))
         .collect()
 }
 
-fn build(times: Vec<i64>, recs: &[Record], ctx: &RowContext) -> Result<RecordBatch, CoreError> {
+pub(crate) fn micros_array(times: Vec<Option<i64>>) -> ArrayRef {
+    Arc::new(TimestampMicrosecondArray::from(times))
+}
+
+pub(crate) fn build(
+    times: Vec<i64>,
+    recs: &[Record],
+    ctx: &RowContext,
+) -> Result<RecordBatch, CoreError> {
     let n = recs.len();
     let event_times: ArrayRef = Arc::new(TimestampMicrosecondArray::from(times));
     let extras: Vec<Option<String>> = recs.iter().map(floe_extra).collect::<Result<_, _>>()?;

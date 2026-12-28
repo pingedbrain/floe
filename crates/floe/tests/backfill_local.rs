@@ -128,6 +128,7 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     let s3 = s3_client(Some(ENDPOINT)).await;
     let args = BackfillArgs {
         bucket: bucket.clone(),
+        source: Default::default(),
         prefix: "AWSLogs/".into(),
         from: NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(),
         to: NaiveDate::from_ymd_opt(2026, 12, 18).unwrap(),

@@ -1,4 +1,4 @@
-//! `floe backfill`: find the CloudTrail objects already in a bucket and send one synthetic S3
+//! `floe backfill`: find the log objects already in a bucket and send one synthetic S3
 //! notification per object to the backfill queue. The ledger makes a re-run safe: objects that
 //! were committed are skipped as duplicates.
 use std::collections::HashSet;
@@ -12,6 +12,7 @@ use aws_sdk_sqs::types::SendMessageBatchRequestEntry;
 use chrono::NaiveDate;
 use clap::Args;
 
+use crate::Source;
 use crate::handler::skip_reason;
 use crate::key::classify;
 
@@ -54,14 +55,17 @@ pub enum BackfillError {
 
 #[derive(Args, Debug, Clone)]
 pub struct BackfillArgs {
-    /// Bucket that holds the CloudTrail logs.
+    /// Bucket that holds the logs.
     #[arg(long)]
     pub bucket: String,
+    /// Which logs: cloudtrail or guardduty. The same as the stack that has the queue.
+    #[arg(long, default_value = "cloudtrail")]
+    pub source: Source,
     /// Root of the layout: AWSLogs/ for the usual layout, or your own prefix.
     #[arg(long, default_value = "AWSLogs/")]
     pub prefix: String,
-    /// First day to send, inclusive (YYYY-MM-DD, UTC). The range is the CloudTrail delivery-date
-    /// folder in the key (.../CloudTrail/<region>/YYYY/MM/DD/), not the eventTime inside the file.
+    /// First day to send, inclusive (YYYY-MM-DD, UTC). The range is the delivery-date
+    /// folder in the key (.../CloudTrail/<region>/YYYY/MM/DD/), not the time inside the file.
     #[arg(long, value_parser = parse_day)]
     pub from: NaiveDate,
     /// Last day to send, inclusive (YYYY-MM-DD, UTC). Same meaning as --from.
@@ -109,8 +113,8 @@ pub enum Disposition {
     Archived,
 }
 
-pub fn disposition(key: &str, archived: bool) -> Disposition {
-    match skip_reason(classify(key)) {
+pub fn disposition(source: Source, key: &str, archived: bool) -> Disposition {
+    match skip_reason(classify(source, key)) {
         Some(reason) => Disposition::Skipped(reason),
         None if archived => Disposition::Archived,
         None => Disposition::Send,
@@ -133,17 +137,18 @@ pub fn estimate(to_send: u64, list_calls: u64) -> Estimate {
     }
 }
 
-/// Trail roots (`.../CloudTrail/`) under one child of the prefix. `inner` is the child's own
-/// folders. An account folder has `CloudTrail/` directly under it; an organization folder
+/// Trail roots (`.../CloudTrail/`, or the folder of another source) under one child of the prefix.
+/// `inner` is the child's own folders. An account folder has `CloudTrail/` directly under it; an organization folder
 /// (`AWSLogs/<org-id>/<account>/CloudTrail/`) has the account folders instead.
-pub fn trail_roots_under(child: &str, inner: &[String]) -> Vec<String> {
-    let own = format!("{child}CloudTrail/");
+pub fn trail_roots_under(source: Source, child: &str, inner: &[String]) -> Vec<String> {
+    let folder = source.folder();
+    let own = format!("{child}{folder}/");
     if inner.contains(&own) {
         vec![own]
     } else {
         inner
             .iter()
-            .map(|account| format!("{account}CloudTrail/"))
+            .map(|account| format!("{account}{folder}/"))
             .collect()
     }
 }
@@ -187,8 +192,9 @@ pub fn day_position(region: &str, key: &str, from: NaiveDate, to: NaiveDate) -> 
 
 /// True when the prefix is an account folder itself (it holds `CloudTrail/` directly), so the
 /// folders below it are regions, not accounts.
-pub fn prefix_is_account_folder(children: &[String]) -> bool {
-    children.iter().any(|c| c.ends_with("/CloudTrail/"))
+pub fn prefix_is_account_folder(source: Source, children: &[String]) -> bool {
+    let own = format!("/{}/", source.folder());
+    children.iter().any(|c| c.ends_with(&own))
 }
 
 /// Percent-encodes a key the way S3 notifications do (space as '+'), so `decode_key` gets the
@@ -445,32 +451,33 @@ impl<'a> RegionPager<'a> {
 }
 
 /// Every region folder of every trail root under the prefix. Lists only the folders, not the
-/// objects. Fails when the prefix holds no CloudTrail folders, so a wrong --prefix is an error
+/// objects. Fails when the prefix holds no folder of the source, so a wrong --prefix is an error
 /// and not an empty run.
 pub async fn region_folders(
     s3: &S3,
     args: &BackfillArgs,
     scan: &mut Scan,
 ) -> Result<Vec<String>, BackfillError> {
+    let folder = args.source.folder();
     let mut root = args.prefix.clone();
     if !root.is_empty() && !root.ends_with('/') {
         root.push('/');
     }
     let children = list_prefixes(s3, &args.bucket, &root, scan).await?;
-    if prefix_is_account_folder(&children) {
+    if prefix_is_account_folder(args.source, &children) {
         return Err(BackfillError::Usage(format!(
-            "--prefix {root} is an account folder (it holds CloudTrail/). Use the folder above it: \
+            "--prefix {root} is an account folder (it holds {folder}/). Use the folder above it: \
              the default --prefix AWSLogs/, or the folder that holds AWSLogs/."
         )));
     }
     let mut trail_roots = Vec::new();
     for child in children {
         let inner = list_prefixes(s3, &args.bucket, &child, scan).await?;
-        trail_roots.extend(trail_roots_under(&child, &inner));
+        trail_roots.extend(trail_roots_under(args.source, &child, &inner));
     }
     if trail_roots.is_empty() {
         return Err(BackfillError::Usage(format!(
-            "no CloudTrail folders under s3://{}/{root}. --prefix is the folder that holds \
+            "no {folder} folders under s3://{}/{root}. --prefix is the folder that holds \
              AWSLogs/ (default AWSLogs/): for example --prefix AWSLogs/, or --prefix logs/ when \
              the trail writes to s3://{}/logs/AWSLogs/. Nothing was sent.",
             args.bucket, args.bucket
@@ -496,7 +503,7 @@ pub async fn scan(s3: &S3, args: &BackfillArgs) -> Result<Scan, BackfillError> {
         while let Some(items) = pager.next_page(s3, &mut scan).await? {
             for item in items {
                 scan.listed += 1;
-                match disposition(&item.key, item.archived) {
+                match disposition(args.source, &item.key, item.archived) {
                     Disposition::Send => {
                         scan.to_send += 1;
                         scan.to_send_bytes += item.size;
@@ -530,7 +537,7 @@ pub async fn send_all(
         let mut pager = RegionPager::new(args, region);
         while let Some(items) = pager.next_page(s3, &mut scan_state).await? {
             for item in items {
-                if disposition(&item.key, item.archived) != Disposition::Send {
+                if disposition(args.source, &item.key, item.archived) != Disposition::Send {
                     continue;
                 }
                 batch.push(notification_body(
@@ -756,9 +763,9 @@ mod tests {
             "AWSLogs/123456789012/CloudTrail/".to_string(),
             "AWSLogs/123456789012/CloudTrail-Digest/".to_string(),
         ];
-        assert!(prefix_is_account_folder(&account));
+        assert!(prefix_is_account_folder(Source::CloudTrail, &account));
         let org = vec!["AWSLogs/o-exampleorg/111111111111/".to_string()];
-        assert!(!prefix_is_account_folder(&org));
+        assert!(!prefix_is_account_folder(Source::CloudTrail, &org));
     }
 
     #[test]
@@ -768,7 +775,7 @@ mod tests {
             "AWSLogs/123456789012/CloudTrail-Digest/".to_string(),
         ];
         assert_eq!(
-            trail_roots_under("AWSLogs/123456789012/", &inner),
+            trail_roots_under(Source::CloudTrail, "AWSLogs/123456789012/", &inner),
             vec!["AWSLogs/123456789012/CloudTrail/"]
         );
     }
@@ -780,7 +787,7 @@ mod tests {
             "AWSLogs/o-exampleorg/222222222222/".to_string(),
         ];
         assert_eq!(
-            trail_roots_under("AWSLogs/o-exampleorg/", &inner),
+            trail_roots_under(Source::CloudTrail, "AWSLogs/o-exampleorg/", &inner),
             vec![
                 "AWSLogs/o-exampleorg/111111111111/CloudTrail/",
                 "AWSLogs/o-exampleorg/222222222222/CloudTrail/",
@@ -789,10 +796,24 @@ mod tests {
     }
 
     #[test]
+    fn guardduty_is_found_next_to_a_trail() {
+        let inner = vec![
+            "AWSLogs/123456789012/CloudTrail/".to_string(),
+            "AWSLogs/123456789012/GuardDuty/".to_string(),
+        ];
+        assert_eq!(
+            trail_roots_under(Source::GuardDuty, "AWSLogs/123456789012/", &inner),
+            vec!["AWSLogs/123456789012/GuardDuty/"]
+        );
+        assert!(prefix_is_account_folder(Source::GuardDuty, &inner));
+        assert!(!prefix_is_account_folder(Source::GuardDuty, &inner[..1]));
+    }
+
+    #[test]
     fn custom_prefix_uses_the_same_layout_below_it() {
         let inner = vec!["cloudtrail/123456789012/CloudTrail/".to_string()];
         assert_eq!(
-            trail_roots_under("cloudtrail/123456789012/", &inner),
+            trail_roots_under(Source::CloudTrail, "cloudtrail/123456789012/", &inner),
             vec!["cloudtrail/123456789012/CloudTrail/"]
         );
     }
@@ -802,6 +823,7 @@ mod tests {
         let base = "AWSLogs/o-exampleorg/123456789012";
         assert_eq!(
             disposition(
+                Source::CloudTrail,
                 &format!("{base}/CloudTrail/us-east-1/2026/12/17/a.json.gz"),
                 false
             ),
@@ -809,6 +831,7 @@ mod tests {
         );
         assert_eq!(
             disposition(
+                Source::CloudTrail,
                 &format!("{base}/CloudTrail-Digest/us-east-1/2026/12/17/a.json.gz"),
                 false
             ),
@@ -819,7 +842,11 @@ mod tests {
     #[test]
     fn glacier_objects_are_archived_and_not_sent() {
         assert_eq!(
-            disposition("AWSLogs/1/CloudTrail/us-east-1/2026/12/17/a.json.gz", true),
+            disposition(
+                Source::CloudTrail,
+                "AWSLogs/1/CloudTrail/us-east-1/2026/12/17/a.json.gz",
+                true
+            ),
             Disposition::Archived
         );
     }
@@ -828,6 +855,7 @@ mod tests {
     fn key_skips_win_over_archived_status() {
         assert_eq!(
             disposition(
+                Source::CloudTrail,
                 "AWSLogs/1/CloudTrail-Insight/us-east-1/2026/12/17/a.json.gz",
                 true
             ),
@@ -997,6 +1025,7 @@ mod tests {
     async fn an_empty_queue_url_is_refused_before_any_listing() {
         let args = BackfillArgs {
             bucket: "b".into(),
+            source: Source::CloudTrail,
             prefix: "AWSLogs/".into(),
             from: day("2026-12-17"),
             to: day("2026-12-17"),

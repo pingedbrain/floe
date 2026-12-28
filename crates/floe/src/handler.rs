@@ -240,7 +240,7 @@ async fn run(deps: &Deps, event: SqsEvent) -> (SqsBatchResponse, Vec<Count>, Opt
             }
         };
         for object in objects {
-            if let Some(reason) = skip_reason(classify(&object.key)) {
+            if let Some(reason) = skip_reason(classify(deps.source, &object.key)) {
                 counts.push(Count {
                     name: "SkippedObjects",
                     reason,

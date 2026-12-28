@@ -10,6 +10,26 @@ variable "name_prefix" {
   default     = "floe-"
 }
 
+variable "log_source" {
+  description = "Which logs this stack ingests: cloudtrail, or guardduty (the findings that GuardDuty exports to S3). One stack per source: give the second one its own name_prefix and glue_database."
+  type        = string
+  default     = "cloudtrail"
+  validation {
+    condition     = contains(["cloudtrail", "guardduty"], var.log_source)
+    error_message = "log_source must be cloudtrail or guardduty."
+  }
+}
+
+variable "create_guardduty_export" {
+  description = "Make GuardDuty export the findings of this region to the bucket that floe creates, with a KMS key for it (GuardDuty asks for one; AWS charges $1 per month). GuardDuty must be on already, and it can export to one bucket only: if it does, use source_bucket."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.create_guardduty_export || (var.log_source == "guardduty" && var.source_bucket == null)
+    error_message = "create_guardduty_export needs log_source = \"guardduty\" and the bucket floe creates: unset source_bucket."
+  }
+}
+
 variable "create_trail" {
   description = "Create a CloudTrail trail (management events, one region unless trail_multi_region) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails. Needs a bucket floe creates (source_bucket = null)."
   type        = bool
@@ -17,6 +37,10 @@ variable "create_trail" {
   validation {
     condition     = !var.create_trail || var.source_bucket == null
     error_message = "create_trail needs the bucket floe creates: unset source_bucket, or point your own trail at it."
+  }
+  validation {
+    condition     = !var.create_trail || var.log_source == "cloudtrail"
+    error_message = "create_trail is for log_source = \"cloudtrail\"."
   }
 }
 
@@ -105,7 +129,7 @@ variable "alarm_sns_topic_arn" {
 }
 
 variable "no_logs_alarm_enabled" {
-  description = "Alarm when almost no CloudTrail files arrive for a day. Turn it off if that is normal for the source, for example a trail of data events that are rare."
+  description = "Alarm when almost no CloudTrail files arrive for a day. Not created for GuardDuty, where days without findings are normal. Turn it off if that is normal for the source, for example a trail of data events that are rare."
   type        = bool
   default     = true
 }
@@ -117,9 +141,9 @@ variable "glue_database" {
 }
 
 variable "table_name" {
-  description = "Iceberg table name the Lambda creates (FLOE_TABLE)."
+  description = "Iceberg table name the Lambda creates (FLOE_TABLE). Null = the name of log_source."
   type        = string
-  default     = "cloudtrail"
+  default     = null
 }
 
 variable "maintenance_enabled" {
@@ -153,7 +177,7 @@ variable "optimize_schedule" {
 }
 
 variable "source_bucket" {
-  description = "Existing bucket that receives the CloudTrail logs. Null = floe creates one. floe never changes or destroys an existing bucket; source_events says how its events reach the queue."
+  description = "Existing bucket that receives the logs. Null = floe creates one. floe never changes or destroys an existing bucket; source_events says how its events reach the queue."
   type        = string
   default     = null
 }
@@ -179,7 +203,7 @@ variable "source_sns_topic_arn" {
 }
 
 variable "source_prefix" {
-  description = "Key prefix of the CloudTrail objects: used in the notification filter, the EventBridge pattern and the IAM read policy. Organization trails are AWSLogs/<org-id>/... under the same prefix."
+  description = "Key prefix of the log objects: used in the notification filter, the EventBridge pattern and the IAM read policy. Organization trails are AWSLogs/<org-id>/... under the same prefix."
   type        = string
   default     = "AWSLogs/"
 }
@@ -215,7 +239,7 @@ variable "full_duplicate_check" {
 }
 
 variable "reconcile_enabled" {
-  description = "Once a day, look for CloudTrail objects that S3 never notified (no ledger entry) and queue them, and try the failed ones in the DLQ again. Adds s3:ListBucket on source_prefix, dynamodb:BatchGetItem sqs:SendMessage to the ingest queue and moving messages out of the DLQ for the Lambda. The first run on an existing bucket also ingests the last reconcile_lookback_days from before the install. A bucket in another account must allow the listing (output source_bucket_list_policy_statement), or every run fails."
+  description = "Once a day, look for log objects that S3 never notified (no ledger entry) and queue them, and try the failed ones in the DLQ again. Adds s3:ListBucket on source_prefix, dynamodb:BatchGetItem sqs:SendMessage to the ingest queue and moving messages out of the DLQ for the Lambda. The first run on an existing bucket also ingests the last reconcile_lookback_days from before the install. A bucket in another account must allow the listing (output source_bucket_list_policy_statement), or every run fails."
   type        = bool
   default     = true
 }
@@ -227,7 +251,7 @@ variable "reconcile_schedule" {
 }
 
 variable "reconcile_lookback_days" {
-  description = "Full UTC days before today that a reconcile run checks, by CloudTrail delivery date. Today is always included. Keep it at least as long as the time between two runs."
+  description = "Full UTC days before today that a reconcile run checks, by delivery date. Today is always included. Keep it at least as long as the time between two runs."
   type        = number
   default     = 2
   validation {

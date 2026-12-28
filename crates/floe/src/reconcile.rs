@@ -1,4 +1,4 @@
-//! Reconcile: find the CloudTrail objects of the last days that S3 never notified, and queue them.
+//! Reconcile: find the log objects of the last days that S3 never notified, and queue them.
 //!
 //! S3 can miss notifications (it does right after they are configured) and does not resend them, and
 //! no alarm can see a message that never existed. A schedule invokes the same Lambda with
@@ -22,7 +22,7 @@ use crate::backfill::{
 };
 use crate::handler::CHECK_TABLE;
 use crate::ledger::{Ledger, LedgerError};
-use crate::{ledger_pk, metrics};
+use crate::{Source, ledger_pk, metrics};
 
 /// Younger objects may still be on their way through the queue.
 const GRACE: Duration = Duration::from_secs(3600);
@@ -35,6 +35,9 @@ const LOGGED_KEYS: u64 = 20;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    /// Not in the payload: it is the function's own.
+    #[serde(skip)]
+    pub source: Source,
     pub bucket: String,
     pub prefix: String,
     /// Full days before today (UTC delivery-date folders). Today is always included.
@@ -70,7 +73,7 @@ pub fn event(payload: serde_json::Value) -> Result<Event, serde_json::Error> {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Counts {
-    /// CloudTrail objects in the window.
+    /// Log objects in the window.
     pub listed: u64,
     /// Under an hour old: left for the next run.
     pub recent: u64,
@@ -131,8 +134,8 @@ pub async fn retry_failed(
 }
 
 /// Whether to look the object up in the ledger. Counts it either way.
-fn candidate(item: &Item, cutoff_s: i64, counts: &mut Counts) -> bool {
-    let disposition = disposition(&item.key, item.archived);
+fn candidate(source: Source, item: &Item, cutoff_s: i64, counts: &mut Counts) -> bool {
+    let disposition = disposition(source, &item.key, item.archived);
     if matches!(disposition, Disposition::Skipped(_)) {
         return false;
     }
@@ -161,13 +164,16 @@ pub fn notification_body(bucket: &str, item: &Item) -> String {
 /// `source_prefix`: usually `AWSLogs/`, but it can be one account, one trail or one region.
 async fn region_folders(
     s3: &S3,
+    source: Source,
     bucket: &str,
     prefix: &str,
 ) -> Result<Vec<String>, ReconcileError> {
+    let folder = source.folder();
+    let own = format!("/{folder}/");
     let scan = &mut Scan::default();
     let mut trails = Vec::new();
     let mut is_trail_bucket = false;
-    if let Some((_, below)) = prefix.split_once("/CloudTrail/") {
+    if let Some((_, below)) = prefix.split_once(&own) {
         match below.strip_suffix('/') {
             Some(region) if !region.contains('/') => return Ok(vec![prefix.to_string()]),
             None if below.is_empty() => {
@@ -176,7 +182,7 @@ async fn region_folders(
             }
             _ => {
                 return Err(ReconcileError::Prefix(format!(
-                    "cannot list by day under source_prefix {prefix}: it must end at CloudTrail/<region>/ or above"
+                    "cannot list by day under source_prefix {prefix}: it must end at {folder}/<region>/ or above"
                 )));
             }
         }
@@ -185,15 +191,15 @@ async fn region_folders(
         if children.is_empty() {
             return Ok(Vec::new()); // Nothing delivered yet.
         }
-        let is_trail = |p: &String| p.ends_with("/CloudTrail/");
-        if prefix_is_account_folder(&children) {
+        let is_trail = |p: &String| p.ends_with(&own);
+        if prefix_is_account_folder(source, &children) {
             is_trail_bucket = true;
             trails.extend(children.into_iter().filter(is_trail));
         } else {
             for child in children {
                 let inner = list_prefixes(s3, bucket, &child, scan).await?;
                 is_trail_bucket |= inner.iter().any(is_trail);
-                trails.extend(trail_roots_under(&child, &inner));
+                trails.extend(trail_roots_under(source, &child, &inner));
             }
         }
     }
@@ -202,8 +208,13 @@ async fn region_folders(
         regions.extend(list_prefixes(s3, bucket, &trail, scan).await?);
     }
     if regions.is_empty() && !is_trail_bucket {
+        // GuardDuty makes its folder with the first finding, which can take months.
+        if source == Source::GuardDuty {
+            eprintln!("no {folder} folders under s3://{bucket}/{prefix} yet");
+            return Ok(regions);
+        }
         return Err(ReconcileError::Prefix(format!(
-            "no CloudTrail folders under s3://{bucket}/{prefix}: check source_prefix"
+            "no {folder} folders under s3://{bucket}/{prefix}: check source_prefix"
         )));
     }
     Ok(regions)
@@ -250,6 +261,7 @@ async fn check(
     let today = now.date_naive();
     let window = BackfillArgs {
         bucket: req.bucket.clone(),
+        source: req.source,
         prefix: req.prefix.clone(),
         from: today - Days::new(req.lookback_days.into()),
         to: today,
@@ -262,7 +274,7 @@ async fn check(
         queue,
         backoff: Duration::from_millis(200),
     };
-    for region in region_folders(s3, &req.bucket, &req.prefix).await? {
+    for region in region_folders(s3, req.source, &req.bucket, &req.prefix).await? {
         let mut pager = RegionPager::new(&window, region);
         loop {
             if deadline
@@ -275,7 +287,7 @@ async fn check(
             let Some(mut items) = pager.next_page(s3, &mut Scan::default()).await? else {
                 break;
             };
-            items.retain(|item| candidate(item, cutoff_s, counts));
+            items.retain(|item| candidate(req.source, item, cutoff_s, counts));
             let pks: Vec<String> = items
                 .iter()
                 .map(|i| ledger_pk(&req.bucket, &i.key, &i.etag))
@@ -384,10 +396,26 @@ mod tests {
     fn only_old_readable_cloudtrail_objects_are_looked_up() {
         let key = "AWSLogs/1/CloudTrail/us-east-1/2026/12/17/a.json.gz";
         let mut c = Counts::default();
-        assert!(candidate(&item(key, 100, false), 100, &mut c));
-        assert!(!candidate(&item(key, 101, false), 100, &mut c));
-        assert!(!candidate(&item(key, 1, true), 100, &mut c));
+        assert!(candidate(
+            Source::CloudTrail,
+            &item(key, 100, false),
+            100,
+            &mut c
+        ));
         assert!(!candidate(
+            Source::CloudTrail,
+            &item(key, 101, false),
+            100,
+            &mut c
+        ));
+        assert!(!candidate(
+            Source::CloudTrail,
+            &item(key, 1, true),
+            100,
+            &mut c
+        ));
+        assert!(!candidate(
+            Source::CloudTrail,
             &item("AWSLogs/1/CloudTrail/us-east-1/2026/12/17/a.txt", 1, false),
             100,
             &mut c

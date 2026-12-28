@@ -17,7 +17,7 @@ use lambda_runtime::{Error, LambdaEvent, run, service_fn};
 #[command(
     name = "floe",
     version,
-    about = "floe: CloudTrail logs in S3 to an Iceberg table"
+    about = "floe: AWS logs in S3 to an Iceberg table"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,8 +26,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Send the CloudTrail objects already in a bucket to the backfill queue (one notification per
-    /// object). The range is the UTC delivery-date folder in the key, not the eventTime in the file.
+    /// Send the log objects already in a bucket to the backfill queue (one notification per
+    /// object). The range is the UTC delivery-date folder in the key, not the time in the file.
     Backfill(BackfillArgs),
 }
 
@@ -67,10 +67,11 @@ async fn invoke(
     deps: &Deps,
     event: LambdaEvent<serde_json::Value>,
 ) -> Result<serde_json::Value, Error> {
-    let req = match reconcile::event(event.payload)? {
+    let mut req = match reconcile::event(event.payload)? {
         Event::Sqs(batch) => return Ok(serde_json::to_value(handle(deps, batch).await)?),
         Event::Reconcile(req) => req,
     };
+    req.source = deps.source;
     let shared = aws_config::defaults(BehaviorVersion::latest()).load().await;
     let queue = SqsQueue {
         client: aws_sdk_sqs::Client::new(&shared),

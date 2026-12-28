@@ -23,8 +23,8 @@ WHERE  event_name IN ('StopLogging', 'DeleteTrail');
 - **Every field is there.** Typed columns for what people filter on, and the rest in `_floe_extra`
   ([the table](docs/table.md)).
 
-> **Pre-release (0.3.0).** It has not run in anyone's production yet, and it only reads CloudTrail. The
-> [limits](docs/limits.md) say what was tested in AWS and what was not.
+> **Pre-release (0.3.0).** It has not run in anyone's production yet. The [limits](docs/limits.md) say what was
+> tested in AWS and what was not.
 
 ## Quickstart
 
@@ -81,6 +81,12 @@ source_events = "eventbridge"   # or "sns", or "s3"
 
 Read [which one to choose](docs/guide.md#existing-bucket) first: `s3` replaces the bucket's notifications. To
 load the logs you already have, use [`floe backfill`](docs/guide.md#backfill-objects-that-already-exist).
+
+## GuardDuty findings
+
+GuardDuty deletes its findings after 90 days. With `log_source = "guardduty"` floe keeps them in a table of
+their own, next to the CloudTrail one, so you can ask what else that access key did.
+[How to install it](docs/guide.md#guardduty-findings).
 
 ## What to do with the table
 

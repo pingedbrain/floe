@@ -50,7 +50,7 @@ output "lambda_role_arn" {
 output "source_bucket_policy_statement" {
   description = "Paste into the bucket policy of a source bucket owned by another account (not tested across real accounts)."
   value = jsonencode({
-    Sid       = "FloeReadCloudTrail"
+    Sid       = "FloeReadLogs"
     Effect    = "Allow"
     Principal = { AWS = aws_iam_role.lambda.arn }
     Action    = ["s3:GetObject"]
@@ -61,7 +61,7 @@ output "source_bucket_policy_statement" {
 output "source_bucket_list_policy_statement" {
   description = "Second statement for that bucket policy, so reconcile can list the bucket (not tested across real accounts). Null with reconcile_enabled = false."
   value = var.reconcile_enabled ? jsonencode({
-    Sid       = "FloeListCloudTrail"
+    Sid       = "FloeListLogs"
     Effect    = "Allow"
     Principal = { AWS = aws_iam_role.lambda.arn }
     Action    = ["s3:ListBucket"]

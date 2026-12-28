@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use aws_lambda_events::event::sqs::SqsEvent;
 use aws_sdk_s3::primitives::ByteStream;
 use chrono::{DateTime, Days, Utc};
+use floe::Source;
 use floe::backfill::Queue;
 use floe::handler::handle;
 use floe::ledger::{Claim, Ledger, LedgerError, MemoryLedger};
@@ -64,6 +65,7 @@ impl Bucket {
 
     fn request(&self, prefix: &str) -> Request {
         Request {
+            source: Default::default(),
             bucket: self.name.clone(),
             prefix: prefix.into(),
             lookback_days: 2,
@@ -248,6 +250,50 @@ async fn an_empty_bucket_is_clean_and_one_without_cloudtrail_is_an_error() {
         .await;
     let err = other.run("AWSLogs/", &ledger, &queue, now).await;
     assert!(matches!(err, Err(ReconcileError::Prefix(_))), "{err:?}");
+}
+
+/// GuardDuty in a bucket that also has a trail: quiet until its first finding, then only its files, and
+/// they end in a table of their own.
+#[tokio::test]
+#[ignore]
+async fn guardduty_findings_are_found_next_to_a_trail_and_ingested() {
+    let now = later();
+    let bucket = Bucket::new().await;
+    let ledger = Arc::new(MemoryLedger::default());
+    bucket.put(&key(now, 0, "events"), &gzip(FIXTURE)).await;
+    let mut req = bucket.request("AWSLogs/");
+    req.source = Source::GuardDuty;
+    let deadline = SystemTime::now() + Duration::from_secs(300);
+    let queue = Capture::default();
+    let run = || reconcile::run(&bucket.s3, &*ledger, &queue, &req, now, deadline, false);
+    assert_eq!(run().await.unwrap().listed, 0);
+
+    let findings = include_bytes!("../../floe-cloudtrail/tests/fixtures/guardduty_findings.jsonl");
+    let finding = key(now, 0, "a").replace("/CloudTrail/", "/GuardDuty/");
+    let finding = finding.replace(".json.gz", ".jsonl.gz");
+    bucket.put(&finding, &gzip(findings)).await;
+    let counts = run().await.unwrap();
+    assert_eq!((counts.listed, counts.missing, counts.sent), (1, 1, 1));
+
+    let ns = format!("floe_gd_{}", now.timestamp_nanos_opt().unwrap());
+    let cfg = Config::from_lookup(|k| match k {
+        "FLOE_SOURCE" => Some("guardduty".into()),
+        "FLOE_NAMESPACE" => Some(ns.clone()),
+        "FLOE_LEDGER" => Some("memory".into()),
+        "FLOE_S3_ENDPOINT" => Some(ENDPOINT.into()),
+        _ => None,
+    });
+    let deps = Deps::new(cfg.unwrap(), ledger.clone()).await.unwrap();
+    let bodies = queue.bodies.lock().unwrap().clone();
+    for _ in 0..2 {
+        let out = handle(&deps, sqs_event(&bodies)).await;
+        assert!(out.batch_item_failures.is_empty());
+    }
+    let table = deps.sink.load().await.unwrap();
+    assert_eq!(table.identifier().name(), "guardduty");
+    let summary = table.metadata().current_snapshot().unwrap().summary();
+    assert_eq!(summary.additional_properties["total-records"], "2");
+    assert_eq!(run().await.unwrap().missing, 0);
 }
 
 struct DownLedger;

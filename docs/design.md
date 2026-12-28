@@ -506,6 +506,14 @@ No hay escrituras ni lecturas de más en DynamoDB: el ledger guarda la misma `pa
 
 **Límite.** Una versión de floe sin esta opción no entiende una entrada pendiente que apunta a un archivo compartido: escribiría el objeto solo en esa ruta. Antes de volver atrás hay que apagar la opción y vaciar la cola y la DLQ.
 
+## 8.11 Decisión: GuardDuty como segunda fuente (0.4.0)
+
+- **Una instalación por fuente** (`log_source`, `FLOE_SOURCE`), no dos tablas en la misma Lambda. Cola, ledger, commits, reintentos y alarmas no cambian, y una fuente que falla no frena a la otra. Costo: una segunda instalación.
+- **Lo propio de cada fuente está en `Source`** (`floe-cloudtrail`): carpeta en el bucket, extensión, esquema y parser. No hay plugins.
+- **`event_time` es `updatedAt`.** Un hallazgo que se repite se exporta otra vez con el mismo `id`; cada versión es una fila. Con `createdAt`, la actualización de un hallazgo viejo caería en una partición vieja, y la búsqueda por día de entrega (8.9) no la encontraría.
+- **`resource` y `service` quedan como texto JSON**: su forma cambia con cada tipo de hallazgo. Lo que se copia a columnas da NULL si AWS cambia la forma, y no frena el archivo.
+- **Sin carpeta `GuardDuty/` no hay error en la reconciliación:** GuardDuty la crea con el primer hallazgo.
+
 ## 9. Roadmap
 
 | Fase | Alcance | Criterio de "listo" |

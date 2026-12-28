@@ -1,6 +1,7 @@
-# The table
+# The tables
 
-What you can rely on when you query floe's table or build on top of it.
+What you can rely on when you query floe's tables or build on top of them. This is about `cloudtrail`; the table
+of GuardDuty findings has [its own section](#guardduty) and the same promises.
 
 - **One row per CloudTrail event**, in the Iceberg table `cloudtrail` (setting `table_name`) of the Glue
   database `floe` (setting `glue_database`).
@@ -85,3 +86,49 @@ here from the first day.
 - A `creationDate` of the session that is not an ISO 8601 date gives NULL in its column and stays here as it came.
 - **Rows ingested before 0.3** have only the fields from the top of the event. The unknown ones inside `userIdentity`,
   `tlsDetails` and `resources` were dropped. To get them for old events, ingest their files into a new table.
+
+## GuardDuty
+
+With `log_source = "guardduty"`, the table is `guardduty`. **A row is a finding as it was at one moment.** When the
+same thing happens again GuardDuty updates the finding and exports it again, with the same `id` and a higher
+`finding_count`, and that is a new row. For the latest state of each one:
+
+```sql
+SELECT * FROM (
+  SELECT *, row_number() OVER (PARTITION BY id ORDER BY event_time DESC) AS version
+  FROM floe_guardduty.guardduty
+) WHERE version = 1;
+```
+
+"GuardDuty" is the name of the field in the
+[finding](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_Finding.html), as it comes in the exported
+file. Only `id`, `event_time` and the first two `_floe_` columns are never NULL.
+
+| Column | Type | GuardDuty |
+|---|---|---|
+| `id` | string | `id` |
+| `event_time` | timestamp | `updatedAt`. The table is partitioned by its day |
+| `created_at` | timestamp | `createdAt` |
+| `type` | string | `type`, for example `CryptoCurrency:EC2/BitcoinTool.B!DNS` |
+| `severity` | double | `severity` |
+| `confidence` | double | `confidence` |
+| `title` | string | `title` |
+| `description` | string | `description` |
+| `account_id` | string | `accountId` |
+| `aws_region` | string | `region` |
+| `aws_partition` | string | `partition` |
+| `arn` | string | `arn` |
+| `schema_version` | string | `schemaVersion` |
+| `resource_type` | string | `resource.resourceType` |
+| `action_type` | string | `service.action.actionType` |
+| `finding_count` | bigint | `service.count`: times that it was seen |
+| `first_seen` | timestamp | `service.eventFirstSeen` |
+| `last_seen` | timestamp | `service.eventLastSeen` |
+| `resource` | string (JSON) | `resource`, the original text |
+| `service` | string (JSON) | `service`, the original text |
+| `_floe_source_key` | string | The S3 key of the file that the finding came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | Every other field, such as `associatedAttackSequenceArn`. NULL when there is none |
+
+The columns that come from inside `resource` and `service` are copies: the original is still there. Sample findings
+have `json_extract(service, '$.additionalInfo.sample')` = `true`.

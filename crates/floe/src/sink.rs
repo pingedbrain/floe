@@ -36,7 +36,7 @@ use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use tokio::task::JoinSet;
 
 use crate::{CatalogKind, Config};
-use floe_cloudtrail::day_label;
+use floe_cloudtrail::{Source, day_label};
 
 /// Manifests read at the same time by a duplicate check.
 const MANIFEST_READS: usize = 64;
@@ -128,6 +128,7 @@ pub struct BatchCommit {
 pub struct Sink {
     catalog: Arc<dyn Catalog>,
     ident: TableIdent,
+    source: Source,
     /// `FLOE_FULL_DUPLICATE_CHECK`: look for every file in the whole table, not only new commits.
     full_check: bool,
     /// Test-only: runs after the commit loads and checks the table, before it commits.
@@ -173,10 +174,11 @@ impl Sink {
             return Err(e.into()); // Not a cold start that created it first.
         }
         let ident = TableIdent::new(ns.clone(), cfg.table.clone());
-        ensure_table(catalog.as_ref(), &ns, &ident).await?;
+        ensure_table(catalog.as_ref(), &ns, &ident, cfg.source).await?;
         Ok(Self {
             catalog,
             ident,
+            source: cfg.source,
             full_check: cfg.full_duplicate_check,
             before_commit: None,
         })
@@ -188,7 +190,7 @@ impl Sink {
         match self.catalog.load_table(&self.ident).await {
             Err(e) if e.kind() == ErrorKind::TableNotFound => {
                 let ns = self.ident.namespace().clone();
-                ensure_table(self.catalog.as_ref(), &ns, &self.ident).await?;
+                ensure_table(self.catalog.as_ref(), &ns, &self.ident, self.source).await?;
                 Ok(self.catalog.load_table(&self.ident).await?)
             }
             other => Ok(other?),
@@ -493,7 +495,7 @@ pub async fn ingested_keys(
     Ok(found)
 }
 
-/// The UTC day of the folder that CloudTrail delivered the object to: `.../YYYY/MM/DD/<file>`.
+/// The UTC day of the folder that the object was delivered to: `.../YYYY/MM/DD/<file>`.
 fn delivery_day(key: &str) -> Option<NaiveDate> {
     let mut parts = key.rsplit('/').skip(1);
     let day = parts.next()?.parse().ok()?;
@@ -552,20 +554,21 @@ async fn ensure_table(
     catalog: &dyn Catalog,
     ns: &NamespaceIdent,
     ident: &TableIdent,
+    source: Source,
 ) -> Result<(), SinkError> {
     if catalog.table_exists(ident).await? {
         return Ok(());
     }
     // floe-cloudtrail owns the schema and its field ids; iceberg only converts it.
-    let schema = iceberg::arrow::arrow_schema_to_schema(&floe_cloudtrail::cloudtrail_schema())?;
-    let source = schema
+    let schema = iceberg::arrow::arrow_schema_to_schema(&source.schema())?;
+    let time = schema
         .field_by_name("event_time")
-        .expect("cloudtrail schema has event_time")
+        .expect("every source has event_time")
         .id;
     // Partition name = directory name (event_day=YYYY-MM-DD), as write_day_partitions builds it.
     let spec: UnboundPartitionSpec = UnboundPartitionSpec::builder()
         .with_spec_id(0)
-        .add_partition_field(source, "event_day", Transform::Day)?
+        .add_partition_field(time, "event_day", Transform::Day)?
         .build();
     let created = catalog
         .create_table(

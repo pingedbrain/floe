@@ -72,3 +72,25 @@ WHERE event_time >= timestamp '2026-12-18 00:00:00' AND event_time < timestamp '
 GROUP BY 1
 ORDER BY events DESC
 LIMIT 20;
+
+-- GuardDuty (log_source = "guardduty", see docs/guide.md). Table: floe_guardduty.guardduty.
+
+-- 7. Open the week: the latest version of each finding, the worst first
+SELECT severity, type, title, account_id, aws_region, finding_count, first_seen, last_seen
+FROM (
+  SELECT *, row_number() OVER (PARTITION BY id ORDER BY event_time DESC) AS version
+  FROM floe_guardduty.guardduty
+  WHERE event_time >= current_timestamp - interval '7' day
+)
+WHERE version = 1
+ORDER BY severity DESC, last_seen DESC;
+
+-- 8. What else did that access key do? Findings joined with CloudTrail
+SELECT DISTINCT g.type, c.event_time, c.event_source, c.event_name, c.source_ip_address, c.error_code
+FROM floe_guardduty.guardduty g
+JOIN floe.cloudtrail c
+  ON c.user_identity.access_key_id = json_extract_scalar(g.resource, '$.accessKeyDetails.accessKeyId')
+WHERE g.event_time >= current_timestamp - interval '7' day
+  AND c.event_time >= current_timestamp - interval '7' day
+ORDER BY c.event_time DESC
+LIMIT 200;

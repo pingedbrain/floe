@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use arrow_schema::{DataType, Field};
+use floe::Source;
 use iceberg::spec::{PrimitiveType, Type};
 
 const FIELD_ID: &str = "PARQUET:field_id";
@@ -37,7 +38,12 @@ fn collect_iceberg_ids(fields: &[iceberg::spec::NestedFieldRef], out: &mut Vec<i
 
 #[test]
 fn arrow_to_iceberg_keeps_every_field_id() {
-    let arrow = floe_cloudtrail::cloudtrail_schema();
+    keeps_every_field_id(Source::CloudTrail, 26);
+    keeps_every_field_id(Source::GuardDuty, 22);
+}
+
+fn keeps_every_field_id(source: Source, more_than: usize) {
+    let arrow = source.schema();
     let schema = iceberg::arrow::arrow_schema_to_schema(&arrow).expect("conversion must succeed");
 
     let mut arrow_ids = Vec::new();
@@ -63,7 +69,7 @@ fn arrow_to_iceberg_keeps_every_field_id() {
     );
     assert_eq!(arrow_set, iceberg_set);
     assert!(
-        arrow_set.len() > 26,
+        arrow_set.len() > more_than,
         "nested ids must be counted too, got {}",
         arrow_set.len()
     );
@@ -71,11 +77,15 @@ fn arrow_to_iceberg_keeps_every_field_id() {
 
 #[test]
 fn required_fields_and_event_time_type() {
-    let arrow = floe_cloudtrail::cloudtrail_schema();
-    let schema = iceberg::arrow::arrow_schema_to_schema(&arrow).unwrap();
+    required_fields(Source::CloudTrail, "event_id");
+    required_fields(Source::GuardDuty, "id");
+}
 
-    let event_id = schema.field_by_name("event_id").expect("event_id present");
-    assert!(event_id.required, "event_id must be required");
+fn required_fields(source: Source, id: &str) {
+    let schema = iceberg::arrow::arrow_schema_to_schema(&source.schema()).unwrap();
+
+    let event_id = schema.field_by_name(id).expect("id present");
+    assert!(event_id.required, "{id} must be required");
     let event_time = schema
         .field_by_name("event_time")
         .expect("event_time present");

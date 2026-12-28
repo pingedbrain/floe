@@ -105,6 +105,32 @@ floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$Q
 - Organization trails (`AWSLogs/<org-id>/<account>/CloudTrail/...`) and custom prefixes (`--prefix`)
   are discovered automatically.
 
+## GuardDuty findings
+
+A second floe, with `log_source = "guardduty"`, turns the findings that GuardDuty exports to S3 into the table
+`guardduty` ([its columns](table.md#guardduty)). It is a stack apart from the CloudTrail one, so neither can stop
+the other. Use another copy of `deploy/terraform`, or another workspace, with its own state:
+
+```hcl
+log_source              = "guardduty"
+create_guardduty_export = true
+name_prefix             = "floe-gd-"
+glue_database           = "floe_guardduty"
+lambda_zip_path         = "floe-<tag>-lambda-arm64.zip"
+```
+
+- GuardDuty must be on already in that region. floe does not turn it on, because AWS charges for it.
+- `create_guardduty_export` makes the bucket, the KMS key that GuardDuty asks for ($1 a month) and the export.
+- **GuardDuty exports to one bucket per region.** If yours already does, leave `create_guardduty_export` out and
+  point floe at that bucket and its key with `source_bucket`, `source_events` and `source_kms_key_arn`.
+- A new finding arrives about 5 minutes after GuardDuty makes it. Updates to one that exists arrive every 6 hours
+  unless you change that in GuardDuty. GuardDuty does not export the findings that you archive or suppress.
+- To try it: `aws guardduty create-sample-findings --detector-id <id> --finding-types "CryptoCurrency:EC2/BitcoinTool.B!DNS"`.
+- There is no `no-logs` alarm: a day without findings is a good day.
+- `floe backfill` needs `--source guardduty`.
+- **Before you destroy it:** Terraform also schedules the deletion of the key, and without the key nobody can read
+  the exported files. AWS waits 30 days, and until then you can cancel it. The table does not use that key.
+
 ## KMS and other accounts
 
 - `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account

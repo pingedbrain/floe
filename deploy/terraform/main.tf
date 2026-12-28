@@ -29,6 +29,7 @@ locals {
   max_receives  = 5
   alarm_actions = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
   glue_database = var.glue_database
+  table_name    = coalesce(var.table_name, var.log_source)
   fn_name       = "${var.name_prefix}ingest"
   # Known before the trail exists, so the bucket policy can reference it without a dependency cycle.
   trail_arn = "arn:${local.partition}:cloudtrail:${var.region}:${local.account_id}:trail/${var.name_prefix}trail"
@@ -50,7 +51,7 @@ data "aws_partition" "current" {}
 
 # ---------------------------------------------------------------- buckets
 
-# CloudTrail logs (source), only when floe creates it (source_bucket = null).
+# The logs (source), only when floe creates it (source_bucket = null).
 resource "aws_s3_bucket" "logs" {
   count         = local.create_bucket ? 1 : 0
   bucket        = "${var.name_prefix}logs-${local.account_id}-${var.region}"
@@ -144,6 +145,102 @@ resource "aws_cloudtrail" "this" {
   depends_on = [aws_s3_bucket_policy.logs]
 }
 
+# ---------------------------------------------------------------- GuardDuty
+
+# The region's detector. GuardDuty has one per region and account.
+data "aws_guardduty_detector" "this" {
+  count = var.create_guardduty_export ? 1 : 0
+}
+
+locals {
+  # Only this detector can write to the bucket and use the key.
+  guardduty_condition = var.create_guardduty_export ? {
+    "aws:SourceAccount" = local.account_id
+    "aws:SourceArn"     = "arn:${local.partition}:guardduty:${var.region}:${local.account_id}:detector/${data.aws_guardduty_detector.this[0].id}"
+  } : {}
+}
+
+data "aws_iam_policy_document" "guardduty_bucket" {
+  count = var.create_guardduty_export ? 1 : 0
+
+  dynamic "statement" {
+    for_each = {
+      "s3:GetBucketLocation" = aws_s3_bucket.logs[0].arn
+      "s3:PutObject"         = "${aws_s3_bucket.logs[0].arn}/*"
+    }
+    content {
+      actions   = [statement.key]
+      resources = [statement.value]
+      principals {
+        type        = "Service"
+        identifiers = ["guardduty.amazonaws.com"]
+      }
+      dynamic "condition" {
+        for_each = local.guardduty_condition
+        content {
+          test     = "StringEquals"
+          variable = condition.key
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "guardduty" {
+  count  = var.create_guardduty_export ? 1 : 0
+  bucket = aws_s3_bucket.logs[0].id
+  policy = data.aws_iam_policy_document.guardduty_bucket[0].json
+}
+
+data "aws_iam_policy_document" "guardduty_key" {
+  count = var.create_guardduty_export ? 1 : 0
+
+  statement {
+    sid       = "Account"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
+    }
+  }
+
+  statement {
+    sid       = "GuardDutyEncrypt"
+    actions   = ["kms:GenerateDataKey"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["guardduty.amazonaws.com"]
+    }
+    dynamic "condition" {
+      for_each = local.guardduty_condition
+      content {
+        test     = "StringEquals"
+        variable = condition.key
+        values   = [condition.value]
+      }
+    }
+  }
+}
+
+# Without this key nobody can read the exported files again: AWS waits 30 days before it deletes it.
+resource "aws_kms_key" "guardduty" {
+  count       = var.create_guardduty_export ? 1 : 0
+  description = "${var.name_prefix}: GuardDuty findings exported to S3"
+  policy      = data.aws_iam_policy_document.guardduty_key[0].json
+}
+
+resource "aws_guardduty_publishing_destination" "this" {
+  count           = var.create_guardduty_export ? 1 : 0
+  detector_id     = data.aws_guardduty_detector.this[0].id
+  destination_arn = aws_s3_bucket.logs[0].arn
+  kms_key_arn     = aws_kms_key.guardduty[0].arn
+  # The queue hears about the first file too.
+  depends_on = [aws_s3_bucket_policy.guardduty, aws_s3_bucket_notification.source]
+}
+
 # ---------------------------------------------------------------- queue
 
 resource "aws_sqs_queue" "dlq" {
@@ -155,7 +252,7 @@ resource "aws_sqs_queue" "dlq" {
 # it tries them again, so the alarm looks back for longer than that takes: OK means they were ingested.
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   alarm_name          = "${var.name_prefix}ingest-dlq-not-empty"
-  alarm_description   = "floe ingest DLQ has messages: CloudTrail files that could not be ingested. The Lambda's log says why. floe tries them again every day, and this alarm stays on until they are in the table. See deploy/terraform/README.md."
+  alarm_description   = "floe ingest DLQ has messages: log files that could not be ingested. The Lambda's log says why. floe tries them again every day, and this alarm stays on until they are in the table. See deploy/terraform/README.md."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   statistic           = "Maximum"
@@ -175,7 +272,7 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
 # the 3 or 4 hours when its daily jobs run. The daily reconcile also sends the files that were not
 # notified, all in the same hour. So: at most 2 hours with messages in the last 24.
 resource "aws_cloudwatch_metric_alarm" "no_logs" {
-  count               = var.no_logs_alarm_enabled ? 1 : 0
+  count               = var.no_logs_alarm_enabled && var.log_source == "cloudtrail" ? 1 : 0
   alarm_name          = "${var.name_prefix}no-logs"
   alarm_description   = "floe got almost no CloudTrail files in the last 24 hours. Check that the trail is logging and that the bucket's object events reach the queue."
   namespace           = "AWS/SQS"
@@ -197,7 +294,7 @@ resource "aws_cloudwatch_metric_alarm" "no_logs" {
 # days. A file that fails is waiting too, for up to give_up_s.
 resource "aws_cloudwatch_metric_alarm" "queue_stuck" {
   alarm_name          = "${var.name_prefix}ingest-stuck"
-  alarm_description   = "CloudTrail files wait in floe's queue for too long. Check that the Lambda runs: throttling (account concurrency), or a disabled SQS trigger."
+  alarm_description   = "Log files wait in floe's queue for too long. Check that the Lambda runs: throttling (account concurrency), or a disabled SQS trigger."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateAgeOfOldestMessage"
   statistic           = "Maximum"
@@ -415,11 +512,11 @@ data "aws_iam_policy_document" "lambda" {
   }
 
   dynamic "statement" {
-    for_each = var.source_kms_key_arn == null ? [] : [1]
+    for_each = var.source_kms_key_arn != null || var.create_guardduty_export ? [1] : []
     content {
       sid       = "ReadSourceKey"
       actions   = ["kms:Decrypt"]
-      resources = [var.source_kms_key_arn]
+      resources = compact([var.source_kms_key_arn, one(aws_kms_key.guardduty[*].arn)])
     }
   }
 
@@ -522,7 +619,8 @@ resource "aws_lambda_function" "ingest" {
       FLOE_CATALOG      = "glue"
       FLOE_WAREHOUSE    = "s3://${aws_s3_bucket.warehouse.id}/warehouse"
       FLOE_NAMESPACE    = local.glue_database
-      FLOE_TABLE        = var.table_name
+      FLOE_SOURCE       = var.log_source
+      FLOE_TABLE        = local.table_name
       FLOE_LEDGER       = "dynamodb"
       FLOE_LEDGER_TABLE = aws_dynamodb_table.ledger.name
 
@@ -770,7 +868,7 @@ data "aws_iam_policy_document" "scheduler" {
     resources = [
       "arn:${local.partition}:glue:${var.region}:${local.account_id}:catalog",
       aws_glue_catalog_database.floe.arn,
-      "arn:${local.partition}:glue:${var.region}:${local.account_id}:table/${local.glue_database}/${var.table_name}",
+      "arn:${local.partition}:glue:${var.region}:${local.account_id}:table/${local.glue_database}/${local.table_name}",
     ]
   }
 
@@ -801,7 +899,7 @@ resource "aws_iam_role_policy" "scheduler" {
 }
 
 locals {
-  maintenance_table = "${local.glue_database}.${var.table_name}"
+  maintenance_table = "${local.glue_database}.${local.table_name}"
   # Hours that the alarm of a daily job looks back.
   daily_job_hours = 26
   # Retention is a table property read by VACUUM; set it right before each VACUUM.
