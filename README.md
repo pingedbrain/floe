@@ -3,10 +3,11 @@
 Serverless ETL in Rust that turns the log files AWS already writes to S3 (CloudTrail today) into an
 Apache Iceberg table you can query with Athena, DuckDB, Trino or Spark.
 
-> **Status: pre-release (0.2.0, not yet released).** The 0.1.0 MVP ran end to end in an ephemeral AWS
-> sandbox account (numbers in [`docs/benchmark.md`](docs/benchmark.md)). 0.2.0 adds EventBridge and
-> existing-bucket sources, `floe backfill`, KMS and release binaries; most of it is tested locally only.
-> No production data yet. Expect breaking changes. See [Limits](#limits).
+> **Status: pre-release (0.2.0).** It ran for 8 days on the real CloudTrail logs of one small AWS account:
+> 104,795 events in, 104,795 rows out, none missing and none repeated
+> ([details](docs/benchmark.md#eight-days-on-real-logs-1927-dec-2026)). It has not run in anyone's
+> production yet. Expect breaking changes. See [Limits](#limits) for what is tested in AWS and what only
+> locally.
 
 ## Why
 
@@ -77,10 +78,8 @@ version. Each row also carries `_floe_source_key` (the S3 object it came from) a
 
 ## Install without compiling
 
-**From 0.2.0 on, not published yet:** 0.1.0 has no files to download, so for now build from source, as in
-the [Quickstart](#quickstart-aws-terraform). Each release (tag `v*`) will have the CLI for linux x86_64,
-linux arm64 and macOS arm64, the Lambda zip (arm64) and `SHA256SUMS`. Check the checksums before you use a
-file:
+Each release from 0.2.0 on has the CLI for linux x86_64, linux arm64 and macOS arm64, the Lambda zip
+(arm64) and `SHA256SUMS`. Check the checksums before you use a file:
 
 ```bash
 TAG=v0.2.0   # and use the Terraform code of the same tag
@@ -237,6 +236,7 @@ compressed, and a few of about 5 MB). Full method, raw numbers and the cost tabl
 [`docs/benchmark.md`](docs/benchmark.md).
 
 - **Throughput (0.2.0):** about 1,000 objects/min at 512 MB with 2 Lambdas: 1,004 and 967 in two runs of the same 5,000 objects (6,036,436 events), against 370 for the code before the performance changes on the same data and stack. 1,458/min at 1,024 MB and 1,871/min at 1,769 MB, at a higher cost per object. Before batching commits it was 5.3/min.
+- **Eight days on real logs:** 2,761 files and 104,795 events from one account and region, each one in the table exactly once, checked event by event. No errors in the dead-letter queue, at most 67 MB of the function's 512 MB. A typical batch, of one or two files, took 0.6 to 0.7 s.
 - **Lambda compute per object:** 0.027 to 0.029 GB-s at 512 MB, against 0.088 before. Parquet on S3: 479 MB against 846 MB for the same rows (zstd).
 - **Correctness:** in every run since commits are batched, `count(*)` = `count(distinct event_id)` = the generator's total. The first 0.2.0 round: 6,100 of 6,100 objects committed exactly once, no partial objects, DLQ empty.
 - **How:** one Iceberg `fast_append` per SQS batch (up to 100 objects) and at most 2 concurrent writers. The first run, one commit per object with 10 writers, lost 181 of 1,000 objects to commit conflicts. Both rounds are in `docs/benchmark.md`.

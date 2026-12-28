@@ -3,7 +3,10 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-28
+
+Ran for 8 days on the real CloudTrail logs of one account: 104,795 events, none missing or repeated. Details in
+[docs/benchmark.md](docs/benchmark.md).
 
 ### Added
 

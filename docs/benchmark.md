@@ -59,6 +59,38 @@ to set that property). Then: Athena `count(*)`; a floe commit of 3 new objects; 
 (6,036,436, then 6,037,630, then 6,038,795, all distinct), and every new `metadata.json` was gzip.
 Size of one version: 48 KB plain, 8 KB gzip; 3.3 KB after `VACUUM`.
 
+## Eight days on real logs (19–27 Dec 2026)
+
+One small account, one region, management events, default settings plus `custom_metrics_enabled`. From
+2026-12-19 18:05 UTC to 2026-12-28 00:21 UTC. At the end every original file was read again and compared
+with the table, by file and `eventID`:
+
+| | |
+|---|---|
+| Files | 2,761 of 2,761 |
+| Events in the files / rows in the table | 104,795 / 104,795 |
+| Missing / repeated by floe | 0 / 0 |
+| Distinct `eventID` | 104,722 (CloudTrail itself delivered 73 repeats) |
+| Dead-letter queue at the end | 0 |
+| Commit, median per day, 21 to 27 Dec | 278, 286, 293, 324, 326, 332, 332 ms |
+| Billed per invocation, median per day | 551, 594, 605, 656, 658, 664, 662 ms |
+| Memory, maximum | 67 MB of 512 MB |
+| `VACUUM`, 20 to 27 Dec | 15, 55, 113, 162, 220, 263, 283, 287 s |
+
+- `VACUUM` keeps 5 days of snapshots. It took longer each day until there was something to delete, on 25 Dec,
+  and then levelled off. At the end: 1,934 snapshots and 2.0 GB of `metadata.json`, uncompressed because the
+  table is older than that change. New tables compress it.
+- S3, SQS and CloudWatch cost 2 to 3 cents a day on 25 and 26 Dec, for the whole account. Not in that
+  figure: DynamoDB and Lambda, each below $0.002 a day on the bill, which may include a free tier. A second
+  trail in the same account is paid, and it cost more than floe: $0.04 to $0.66 a day.
+- The code changed twice during the test: the reconcile on 20 Dec and the performance changes on 21 Dec. What
+  came later is not covered: shared files (`merge_objects_below_kb`, off by default), and the 5 seconds of
+  margin when an object is looked up without its ledger entry. Those were tested in AWS separately, on 23 Dec.
+- On 20 Dec the bucket notification was removed for 20 minutes on purpose. The reconcile found the 4 files
+  that were never notified, and they are in the totals.
+- One account with little traffic. It says nothing about many accounts or high volume: for that, only the
+  synthetic runs in this file.
+
 ## floe and Firehose on the same objects (22 Dec 2026)
 
 One ephemeral setup in us-east-2, destroyed afterwards. floe: `98b31b7`, 512 MB, 2 Lambdas, 30 s batch window.
