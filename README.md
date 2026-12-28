@@ -3,7 +3,7 @@
 Serverless ETL in Rust that turns the log files AWS already writes to S3 (CloudTrail today) into an
 Apache Iceberg table you can query with Athena, DuckDB, Trino or Spark.
 
-> **Status: pre-release (0.2.0).** It ran for 8 days on the real CloudTrail logs of one small AWS account:
+> **Status: pre-release (0.2.1).** 0.2.0 ran for 8 days on the real CloudTrail logs of one small AWS account:
 > 104,795 events in, 104,795 rows out, none missing and none repeated
 > ([details](docs/benchmark.md#eight-days-on-real-logs-1927-dec-2026)). It has not run in anyone's
 > production yet. Expect breaking changes. See [Limits](#limits) for what is tested in AWS and what only
@@ -82,7 +82,7 @@ Each release from 0.2.0 on has the CLI for linux x86_64, linux arm64 and macOS a
 (arm64) and `SHA256SUMS`. Check the checksums before you use a file:
 
 ```bash
-TAG=v0.2.0   # and use the Terraform code of the same tag
+TAG=v0.2.1   # and use the Terraform code of the same tag
 gh release download "$TAG" --repo pingedbrain/floe --pattern 'floe-*x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf "floe-$TAG-x86_64-unknown-linux-gnu.tar.gz" && ./floe --help
