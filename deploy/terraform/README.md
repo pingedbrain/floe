@@ -18,9 +18,12 @@ Resource names use the `name_prefix` variable (default `floe-`). The Glue databa
 ```bash
 cd deploy/terraform
 eval "$(aws configure export-credentials --profile my-profile --format env)"
+echo 'create_trail = true' >> terraform.tfvars   # without it: no CloudTrail trail, bucket and queue only
 terraform init
-terraform apply -var create_trail=true   # create_trail=false: no CloudTrail trail, bucket and queue only
+terraform apply
 ```
+
+Keep every setting in `terraform.tfvars` (gitignored). One passed with `-var` and left out of the next `apply` goes back to its default, and for `create_trail` that means deleting the trail.
 
 The state is local (`terraform.tfstate`, gitignored). Do not commit it.
 
@@ -129,10 +132,10 @@ cd deploy/terraform
 eval "$(aws configure export-credentials --profile my-profile --format env)"
 # The Iceberg table is created by the Lambda, not by Terraform: drop it first so the warehouse prefix is empty.
 aws glue delete-table --database-name floe --name cloudtrail || true
-terraform destroy -var create_trail=true
+terraform destroy
 ```
 
-Buckets keep their objects unless `force_destroy` is true (default false). `destroy` fails on a non-empty bucket: empty it first or, on a throwaway stack, run `terraform apply` with `-var force_destroy=true` before the `destroy`. Passing it only to `destroy` does nothing: Terraform uses the value from the last apply. An existing source bucket is never destroyed. Verify nothing is left:
+Buckets keep their objects unless `force_destroy` is true (default false). `destroy` fails on a non-empty bucket: empty it first or, on a throwaway stack, set `force_destroy = true` in `terraform.tfvars` and run `terraform apply` before the `destroy`. Setting it only for the `destroy` does nothing: Terraform uses the value from the last apply. An existing source bucket is never destroyed. Verify nothing is left:
 
 ```bash
 aws resourcegroupstaggingapi get-resources --tag-filters Key=purpose,Values=floe --query 'ResourceTagMappingList[].ResourceARN'

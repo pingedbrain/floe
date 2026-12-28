@@ -1117,10 +1117,10 @@ async fn a_broken_object_fails_every_message_that_names_it_and_no_other() {
     assert_eq!(total_records(&deps).await, Some("120".into()));
 }
 
-/// Objects over the whole memory budget still go through, one at a time, next to small ones.
+/// Objects over the whole memory budget fail alone, before they are unzipped, and not the batch.
 #[tokio::test]
 #[ignore]
-async fn objects_larger_than_the_memory_budget_are_ingested() {
+async fn objects_larger_than_the_memory_budget_fail_alone() {
     let ns = unique_namespace();
     let mut cfg = local_config(&ns);
     cfg.memory_mb = 1; // The smallest budget: 32 MB of JSON.
@@ -1137,8 +1137,8 @@ async fn objects_larger_than_the_memory_budget_are_ingested() {
         messages.insert(i, (format!("big{i}"), s3_body(BUCKET, &key, &etag)));
     }
     let out = handle(&deps, event_of(&messages)).await;
-    assert!(failed_ids(&out).is_empty());
-    assert_eq!(total_records(&deps).await, Some("18".into()));
+    assert_eq!(failed_ids(&out), vec!["big1", "big0"]);
+    assert_eq!(total_records(&deps).await, Some("12".into()));
 }
 
 /// Half the batch was committed but the ledger never completed (crash after commit). The
@@ -1174,6 +1174,33 @@ async fn replay_of_half_committed_batch_adds_no_duplicates() {
         .count();
     assert_eq!(referenced, 10);
     println!("E2E_VERIFY namespace={ns} table=cloudtrail rows=60 data_files=20");
+}
+
+/// A retry of a committed object looks at the table before it reads or writes anything, so it cannot
+/// replace a data file that the table has. Shown with the objects gone: reading them would fail.
+#[tokio::test]
+#[ignore]
+async fn retry_of_a_committed_object_does_not_write_its_file_again() {
+    let ns = unique_namespace();
+    let mut deps = deps(Arc::new(MemoryLedger::default()), &ns).await;
+    let messages = uploaded_messages(&deps, 5).await;
+    deps.fail_after_commit = true;
+    assert_eq!(
+        failed_ids(&handle(&deps, event_of(&messages)).await).len(),
+        5
+    );
+    deps.fail_after_commit = false;
+    for (_, body) in &messages {
+        let key = object_of(body).key;
+        let delete = deps.s3.delete_object().bucket(BUCKET).key(key);
+        delete.send().await.unwrap();
+    }
+
+    let (out, counts) = handle_counted(&deps, event_of(&messages)).await;
+    assert!(failed_ids(&out).is_empty());
+    assert!(counts.iter().all(|c| c.reason == "already_referenced"));
+    assert_eq!(counts.len(), 5);
+    assert_eq!(total_records(&deps).await, Some("15".into()));
 }
 
 /// Several cold starts at once on a new namespace: every one starts, whoever creates the table.
@@ -1218,7 +1245,7 @@ const THREE: &[u8] = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_
 /// One delivery up to its commit: the table loaded first, then claim, read and write.
 async fn prepared(deps: &Deps, key: &str, etag: &str) -> (iceberg::table::Table, FileSet) {
     let base = deps.sink.load().await.unwrap();
-    let out = prepare_object(deps, &base, BUCKET, key, etag).await;
+    let out = prepare_object(deps, &base, BUCKET, key, etag, true).await;
     let Ok(Prepared::Written { set, .. }) = out else {
         panic!("expected written files");
     };

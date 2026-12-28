@@ -446,3 +446,19 @@ fn bytes_that_are_not_utf8_are_a_data_error() {
         Err(CoreError::Json(_))
     ));
 }
+
+#[test]
+fn gunzip_never_gives_more_than_the_size_the_file_declares() {
+    let mut bomb = gz(&vec![b' '; 1 << 20]);
+    let end = bomb.len() - 4;
+    bomb[end..].copy_from_slice(&100u32.to_le_bytes());
+    // The decoder also sees the false size, but only after it has unzipped everything.
+    let err = gunzip(&bomb).unwrap_err().to_string();
+    assert!(err.contains("holds more data"), "{err}");
+}
+
+#[test]
+fn several_gzip_files_in_one_are_an_error_and_not_half_the_data() {
+    let two = [gz(THREE_RECORDS), gz(EMPTY_RECORDS)].concat();
+    assert!(matches!(gunzip(&two), Err(CoreError::Gzip(_))));
+}

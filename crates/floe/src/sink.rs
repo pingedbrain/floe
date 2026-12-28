@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::stream::{self, StreamExt, TryStreamExt};
 
-use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
+use arrow_array::{RecordBatch, new_null_array};
 use arrow_cast::cast;
 use arrow_schema::DataType;
 use chrono::{Days, NaiveDate, NaiveTime};
@@ -42,7 +42,7 @@ use floe_cloudtrail::day_label;
 const MANIFEST_READS: usize = 64;
 
 /// Difference allowed between the clocks of two Lambdas: one claims, the other commits.
-const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+pub(crate) const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 
 /// Table properties set at creation. `commit_batch` reads them and retries commit conflicts (Glue
 /// `ConcurrentModificationException` = `CatalogCommitConflicts`) with exponential backoff. Library
@@ -67,6 +67,10 @@ pub enum SinkError {
     Arrow(#[from] arrow_schema::ArrowError),
     #[error("the table was dropped and recreated during this batch; a retry writes to the new one")]
     TableReplaced,
+    #[error(
+        "the table has no column {0}, so its rows cannot be written whole. Add it back with ALTER TABLE and redrive"
+    )]
+    MissingColumn(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,10 +415,11 @@ async fn for_each_entry(
 /// Which of these data file names (the last part of the path) the table holds, or held: an entry of
 /// a removed file counts, because `OPTIMIZE` moved its rows to another file. Reads every manifest of
 /// the current snapshot, once for all the names. If some name is not there, also the ones from
-/// before each rewrite that the table still retains.
+/// before each rewrite since `since_ms` that the table still retains.
 pub async fn referenced_names(
     table: &Table,
     names: &HashSet<String>,
+    since_ms: i64,
 ) -> Result<HashSet<String>, SinkError> {
     let mut found = HashSet::new();
     let Some(snapshot) = table.metadata().current_snapshot() else {
@@ -432,7 +437,7 @@ pub async fn referenced_names(
     let mut all = false;
     for_each_entry(table, current, |_, entry| all = add(entry)).await?;
     if !all {
-        let mut older = manifests(table, before_rewrites(table, i64::MIN)).await?;
+        let mut older = manifests(table, before_rewrites(table, since_ms)).await?;
         older.retain(|path, _| !seen.contains(path));
         for_each_entry(table, older, |_, entry| all = add(entry)).await?;
     }
@@ -621,16 +626,26 @@ fn day_path(parquet_path: &str, day: i32) -> String {
 /// iceberg-rust renumbers nested field ids when it creates a table, so the Arrow
 /// field ids from floe-cloudtrail can differ from the table's. Cast each column to the
 /// table's Arrow type (same shape, table ids) so the Parquet writer finds every id.
+///
+/// Columns go by name: a table may have others, or another order (`ALTER TABLE`). One that only the
+/// table has is NULL. One that the table lacks is an error, so no data is dropped in silence.
 fn onto_table_schema(
     batch: RecordBatch,
     table_schema: &iceberg::spec::SchemaRef,
 ) -> Result<RecordBatch, SinkError> {
     let target = Arc::new(iceberg::arrow::schema_to_arrow_schema(table_schema)?);
-    let columns = batch
-        .columns()
+    for field in batch.schema().fields() {
+        if target.field_with_name(field.name()).is_err() {
+            return Err(SinkError::MissingColumn(field.name().clone()));
+        }
+    }
+    let columns = target
+        .fields()
         .iter()
-        .zip(target.fields())
-        .map(|(col, field)| cast(col, field.data_type()))
+        .map(|field| match batch.column_by_name(field.name()) {
+            Some(col) => cast(col, field.data_type()),
+            None => Ok(new_null_array(field.data_type(), batch.num_rows())),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RecordBatch::try_new(target, columns)?)
 }
@@ -769,6 +784,38 @@ mod tests {
         for key in ["x.json.gz", "CloudTrail/x.json.gz", "a/2026/13/17/x"] {
             assert_eq!(delivery_day(key), None, "{key}");
         }
+    }
+
+    #[test]
+    fn columns_go_by_name_and_not_by_position() {
+        let json = include_bytes!("../../floe-cloudtrail/tests/fixtures/three_records.json");
+        let ctx = floe_cloudtrail::RowContext {
+            source_key: "k".into(),
+            ingested_at_us: 1,
+        };
+        let batch = floe_cloudtrail::parse_cloudtrail(json, &ctx).unwrap();
+        let table_of = |fields: Vec<arrow_schema::FieldRef>| {
+            let schema = arrow_schema::Schema::new(fields);
+            Arc::new(iceberg::arrow::arrow_schema_to_schema(&schema).unwrap())
+        };
+        let mut fields = batch.schema().fields().to_vec();
+
+        // What `ALTER TABLE ... ADD COLUMNS` and a change of order do.
+        let id = HashMap::from([("PARQUET:field_id".to_string(), "9000".to_string())]);
+        let team = arrow_schema::Field::new("team", arrow_schema::DataType::Utf8, true);
+        fields.reverse();
+        fields.insert(3, Arc::new(team.with_metadata(id)));
+        let out = onto_table_schema(batch.clone(), &table_of(fields.clone())).unwrap();
+        assert_eq!(out.num_columns(), batch.num_columns() + 1);
+        assert_eq!(out.column_by_name("team").unwrap().null_count(), 3);
+        for name in ["event_id", "event_name", "aws_region", "_floe_source_key"] {
+            let same = out.column_by_name(name).unwrap() == batch.column_by_name(name).unwrap();
+            assert!(same, "{name}");
+        }
+
+        fields.retain(|f| f.name() != "event_name");
+        let err = onto_table_schema(batch, &table_of(fields)).unwrap_err();
+        assert!(err.to_string().contains("event_name"), "{err}");
     }
 
     #[test]

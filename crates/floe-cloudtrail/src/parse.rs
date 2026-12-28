@@ -14,7 +14,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Fields};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 
 use crate::error::CoreError;
 use crate::schema::cloudtrail_schema;
@@ -32,12 +32,20 @@ pub fn unzipped_size(gz: &[u8]) -> usize {
     (size as usize).min(gz.len().saturating_mul(1032))
 }
 
+/// Never gives more than `unzipped_size`, so a caller that checked it knows the memory this takes. A
+/// file that holds more has a false size, or is several gzip files in one, and is an error.
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
+    let size = unzipped_size(bytes);
     // With some room to spare: `read_to_end` grows a full buffer before it sees the end.
-    let mut out = Vec::with_capacity(unzipped_size(bytes) + 32);
-    GzDecoder::new(bytes)
+    let mut out = Vec::with_capacity(size + 32);
+    MultiGzDecoder::new(bytes)
+        .take(size as u64 + 1)
         .read_to_end(&mut out)
         .map_err(CoreError::Gzip)?;
+    if out.len() > size {
+        let more = std::io::Error::other("holds more data than the size at its end says");
+        return Err(CoreError::Gzip(more));
+    }
     Ok(out)
 }
 

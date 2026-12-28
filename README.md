@@ -97,22 +97,33 @@ Requirements: Terraform >= 1.9 and AWS credentials for the target account. To bu
 Rust 1.95, `cargo-lambda`, and `zig` on PATH (arm64 cross link).
 
 ```bash
-# 1. The Lambda package (arm64, provided.al2023). Built here, or from a release:
-#    then pass -var lambda_zip_path=/path/to/floe-<tag>-lambda-arm64.zip below
+# 1. The Lambda package (arm64, provided.al2023). Skip this if you downloaded the zip of a release
 cargo lambda build --release --arm64 -p floe --output-format zip
 
-# 2. Infrastructure: floe creates the logs bucket, no CloudTrail trail by default
+# 2. Your settings. Terraform reads this file on every apply, so keep them all here
 cd deploy/terraform
+cat > terraform.tfvars <<'END'
+region       = "us-east-2"
+create_trail = true
+# lambda_zip_path     = "/path/to/floe-<tag>-lambda-arm64.zip"   # the zip of a release
+# alarm_sns_topic_arn = "arn:aws:sns:us-east-2:123456789012:my-topic"
+END
+
+# 3. Infrastructure
 terraform init
-terraform apply -var create_trail=true
+terraform apply
 ```
 
-`create_trail=true` makes one single-region trail for management events into the bucket floe
-created. Full variable list and the destroy procedure are in
-[`deploy/terraform/README.md`](deploy/terraform/README.md). Buckets keep their objects unless
-`force_destroy` is true (default false), so empty them or, on a throwaway stack,
-apply with `-var force_destroy=true` before the destroy. Drop the Iceberg table first or its files stay in the warehouse prefix (the Lambda
-creates it, not Terraform).
+- **Keep the settings in that file and not in `-var`.** An option that a later `apply` leaves out goes back
+  to its default: without `create_trail = true`, Terraform plans to delete the trail. Read the plan before
+  you say yes.
+- **Set `alarm_sns_topic_arn` if you want to hear about failures.** Without it the alarms change state in
+  CloudWatch and tell nobody.
+- `create_trail` makes one trail for the management events of that region, into the bucket floe creates.
+  Outside us-east-1 it does not get most IAM events: AWS records them there. For those, use
+  a trail of your own for all regions and [an existing bucket](#existing-bucket).
+- Every variable, and how to remove it all, are in
+  [`deploy/terraform/README.md`](deploy/terraform/README.md).
 
 ### Check that it works
 
@@ -153,19 +164,22 @@ by hand: an object missed today is in the table after the next run.
 ### Existing bucket
 
 If CloudTrail already writes to a bucket you own, point floe at it. floe then never creates, changes
-or destroys that bucket. Pick how its object events reach the queue:
+or destroys that bucket. In `terraform.tfvars`, without `create_trail`, pick how its object events reach the
+queue:
 
-```bash
+```hcl
+source_bucket = "my-logs"
+
 # sns: the bucket's notifications already go to a topic; the queue subscribes (raw delivery)
-terraform apply -var source_bucket=my-logs -var source_events=sns \
-  -var source_sns_topic_arn=arn:aws:sns:us-east-2:123456789012:my-topic
+source_events        = "sns"
+source_sns_topic_arn = "arn:aws:sns:us-east-2:123456789012:my-topic"
 
-# eventbridge: an EventBridge rule on the bucket. Enable EventBridge on the bucket first, keeping its
+# or eventbridge: an EventBridge rule on the bucket. Enable EventBridge on the bucket first, keeping its
 # other notifications (see deploy/terraform/README.md for the put-bucket-notification-configuration steps)
-terraform apply -var source_bucket=my-logs -var source_events=eventbridge
+# source_events = "eventbridge"
 
-# s3: floe OWNS the bucket's notifications. This REPLACES every notification on my-logs.
-terraform apply -var source_bucket=my-logs -var source_events=s3
+# or s3: floe OWNS the bucket's notifications. This REPLACES every notification on my-logs.
+# source_events = "s3"
 ```
 
 A bucket that is not floe's needs an explicit `source_events`. Only `s3` touches its notifications.
@@ -184,8 +198,10 @@ queue (`backfill_queue_url`). The same Lambda ingests them, with a concurrency c
 its consumer exist only with `backfill_enabled = true` (off by default, because an idle consumer polls
 SQS all the time). Turn it off again when the queue is empty.
 
+Add `backfill_enabled = true` to your `terraform.tfvars`, and then:
+
 ```bash
-terraform -chdir=deploy/terraform apply -var backfill_enabled=true   # plus your usual variables
+terraform -chdir=deploy/terraform apply
 QUEUE=$(terraform -chdir=deploy/terraform output -raw backfill_queue_url)
 floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE" --dry-run
 floe backfill --bucket my-logs --from 2026-01-01 --to 2026-12-31 --queue-url "$QUEUE"   # asks first
@@ -323,6 +339,10 @@ every push and pull request.
 
 ## Limits
 
+- One file can unzip to about 117 MB of JSON with the default 512 MB of Lambda memory. A larger one fails
+  alone, goes to the dead-letter queue and says so in the log. Raise `lambda_memory_mb` and redrive it.
+- A column that floe writes cannot be removed or renamed in the table: files fail until it is back. You can
+  add columns of your own; floe leaves them NULL.
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
 - Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It also looks for the rows of each object by their source key, so it works after `OPTIMIZE` rewrote the file (tested locally). The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first. See [CHANGELOG](CHANGELOG.md).

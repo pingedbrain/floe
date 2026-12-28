@@ -22,7 +22,8 @@ use iceberg::spec::DataFile;
 use iceberg::table::Table;
 
 use crate::sink::{
-    CommitOutcome, FileSet, Layout, Sink, SinkError, layout, write_day_partitions, write_parquet,
+    CLOCK_SKEW_MS, CommitOutcome, FileSet, Layout, Sink, SinkError, layout, referenced_names,
+    write_day_partitions, write_parquet,
 };
 use crate::{Config, ledger_pk, parquet_name};
 
@@ -69,6 +70,10 @@ pub enum ProcessError {
     Sink(#[from] SinkError),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
+    #[error(
+        "too large for this function: {0} MB of JSON, and it can take {1}. Raise lambda_memory_mb and redrive"
+    )]
+    TooLarge(u64, u64),
     /// The objects cannot share a file; each one goes alone.
     #[error("{0}")]
     NotMerged(&'static str),
@@ -178,6 +183,8 @@ fn now_us() -> i64 {
 pub enum Prepared {
     /// Nothing to commit: completed earlier, or 0 rows (already marked complete).
     Done(Outcome),
+    /// An earlier attempt claimed it, and nothing was read or written now: see `ingested_before`.
+    Resumed(Resumed),
     /// Files written at deterministic paths; commit them, then `complete(pk)`.
     Written {
         pk: String,
@@ -186,17 +193,53 @@ pub enum Prepared {
     },
 }
 
+/// An object that an earlier attempt claimed, and the names of the files where that attempt, or one
+/// after it, may have put its rows.
+pub struct Resumed {
+    pk: String,
+    claimed_ms: i64,
+    names: Vec<String>,
+}
+
+/// Which of these objects are in the table: completes them in the ledger and says so. The others can
+/// be written.
+///
+/// Before the write and not only at the commit, because a retry writes to the same path. If the first
+/// attempt was by another version of floe, the bytes may differ, and the table records the size of the
+/// file it has. One read of the table, in its latest version, for all the objects of a batch.
+pub async fn ingested_before(deps: &Deps, objects: &[Resumed]) -> Result<Vec<bool>, ProcessError> {
+    let Some(since) = objects.iter().map(|o| o.claimed_ms).min() else {
+        return Ok(Vec::new());
+    };
+    let names = objects.iter().flat_map(|o| o.names.clone()).collect();
+    let table = deps.sink.load().await?;
+    let found = referenced_names(&table, &names, since - CLOCK_SKEW_MS).await?;
+    let mut out = Vec::with_capacity(objects.len());
+    for o in objects {
+        let known = o.names.iter().any(|n| found.contains(n));
+        if known {
+            deps.ledger.complete(&o.pk).await?;
+        }
+        out.push(known);
+    }
+    Ok(out)
+}
+
 /// Claim, GET, parse and write one object (design §4). Any error leaves the ledger pending, so
 /// a redelivery resumes with the same `ingested_at` and Parquet path.
 ///
 /// `table` must be loaded before this call: the duplicate check of a new claim relies on it being
 /// older than the claim (`Sink::commit_batch`).
+///
+/// `checked`: `ingested_before` said that the table does not have it. Without that, an object that an
+/// earlier attempt claimed comes back as `Resumed`.
 pub async fn prepare_object(
     deps: &Deps,
     table: &Table,
     bucket: &str,
     key: &str,
     etag: &str,
+    checked: bool,
 ) -> Result<Prepared, ProcessError> {
     let layout = layout(table)?;
     let pk = ledger_pk(bucket, key, etag);
@@ -219,6 +262,15 @@ pub async fn prepare_object(
                 let name = parquet_path.rsplit('/').next().unwrap_or_default();
                 set.others.push(name.to_string());
             }
+            if !checked {
+                let mut names = set.others;
+                names.push(parquet_name(bucket, key, etag));
+                return Ok(Prepared::Resumed(Resumed {
+                    pk,
+                    claimed_ms: ingested_at_us / 1000,
+                    names,
+                }));
+            }
             ingested_at_us
         }
     };
@@ -230,9 +282,7 @@ pub async fn prepare_object(
         return Ok(Prepared::Done(Outcome::Duplicate(DupReason::Superseded)));
     };
 
-    // An object over the whole budget waits until it is alone, and is tried anyway.
-    let kb = unzipped_kb(&body).min(deps.memory_permits);
-    let permits = deps.memory.acquire_many(kb);
+    let permits = deps.memory.acquire_many(unzipped_kb(&body));
     let _permit = permits.await.expect("the semaphore is never closed");
     let parts = parse(layout, &body, key, ingested_at_us)?;
     let rows = row_count(&parts);
@@ -348,7 +398,8 @@ fn data_path(name: &str) -> String {
     format!("data/{name}")
 }
 
-/// The object's bytes, or None when the notified version was overwritten (412).
+/// The object's bytes, or None when the notified version was overwritten (412). One that does not fit
+/// in the memory budget is an error: running out of memory would fail its whole batch with it.
 async fn fetch(
     deps: &Deps,
     bucket: &str,
@@ -365,9 +416,17 @@ async fn fetch(
         Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 412) => return Ok(None),
         Err(e) => return Err(ProcessError::S3(e.to_string())),
     };
+    let max_kb = deps.memory_permits as u64;
+    let fits = |kb: u64| match kb > max_kb {
+        true => Err(ProcessError::TooLarge(kb / 1024, max_kb / 1024)),
+        false => Ok(()),
+    };
+    fits(object.content_length().unwrap_or(0).max(0) as u64 / 1024)?;
     let body = object.body.collect().await;
     let body = body.map_err(|e| ProcessError::S3(e.to_string()))?;
-    Ok(Some(body.into_bytes()))
+    let body = body.into_bytes();
+    fits(unzipped_kb(&body) as u64)?;
+    Ok(Some(body))
 }
 
 fn unzipped_kb(body: &[u8]) -> u32 {
@@ -436,9 +495,18 @@ pub async fn process_object(
     etag: &str,
 ) -> Result<Outcome, ProcessError> {
     let base = deps.sink.load().await?;
-    let (pk, rows, set) = match prepare_object(deps, &base, bucket, key, etag).await? {
-        Prepared::Done(out) => return Ok(out),
-        Prepared::Written { pk, rows, set } => (pk, rows, set),
+    let mut checked = false;
+    let (pk, rows, set) = loop {
+        match prepare_object(deps, &base, bucket, key, etag, checked).await? {
+            Prepared::Done(out) => return Ok(out),
+            Prepared::Written { pk, rows, set } => break (pk, rows, set),
+            Prepared::Resumed(object) => {
+                if ingested_before(deps, &[object]).await?[0] {
+                    return Ok(Outcome::Duplicate(DupReason::AlreadyReferenced));
+                }
+                checked = true;
+            }
+        }
     };
     if deps.fault_before_commit() {
         return Err(ProcessError::Injected("before commit"));

@@ -4,5 +4,6 @@ deploy/terraform/*.tfstate
 deploy/terraform/*.tfstate.*
 deploy/terraform/*.zip
 deploy/terraform/tfplan*
+deploy/terraform/terraform.tfvars
 # private notes, never published
 .private/

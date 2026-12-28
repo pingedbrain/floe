@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - unreleased
+
+### Fixed
+
+- README: the backfill command, copied as it was, left `create_trail` out, and Terraform planned to delete the trail. Settings now go in `terraform.tfvars`.
+- A retry looks at the table before it writes. It used to write its Parquet file again, also when the table already had it. With the same version the bytes are the same; after an upgrade they may not be.
+- Columns go into the table by name. They went by position, so a table with its columns changed by `ALTER TABLE` could fail every file or get values in the wrong column. A column that floe writes and the table lacks is now an error that names it.
+- A file that does not fit in memory fails alone, with a message, before it is unzipped. It could take the Lambda down and send the other files of its batch to the dead-letter queue. The limit is about 117 MB of JSON with 512 MB.
+- A file made of several gzip files in one is an error. Only the first part was read, without a word.
+
 ## [0.2.0] - 2026-12-28
 
 Ran for 8 days on the real CloudTrail logs of one account: 104,795 events, none missing or repeated. Details in

@@ -13,8 +13,8 @@ use futures::stream::{self, StreamExt};
 use iceberg::table::Table;
 
 use crate::process::{
-    Deps, DupReason, IN_FLIGHT, Member, Outcome, Prepared, complete_known, prepare_merged,
-    prepare_object,
+    Deps, DupReason, IN_FLIGHT, Member, Outcome, Prepared, complete_known, ingested_before,
+    prepare_merged, prepare_object,
 };
 use crate::sink::{FileSet, Found, ingested_keys, referenced_names};
 use crate::{ledger_pk, parquet_name};
@@ -207,6 +207,7 @@ async fn prepare(
     table: &Table,
     known: &Result<HashSet<String>, String>,
     object: &ObjectRef,
+    checked: bool,
 ) -> Result<Prepared, String> {
     let ObjectRef {
         bucket, key, etag, ..
@@ -219,7 +220,7 @@ async fn prepare(
             return Ok(Prepared::Done(Outcome::Duplicate(reason)));
         }
     }
-    let out = prepare_object(deps, table, bucket, key, etag).await;
+    let out = prepare_object(deps, table, bucket, key, etag, checked).await;
     out.map_err(|e| e.to_string())
 }
 
@@ -309,7 +310,7 @@ async fn known_objects(deps: &Deps, base: &Table, jobs: &[Job]) -> Result<HashSe
     let marked: HashSet<String> = asked().filter(|o| o.check_table).map(name).collect();
     let mut known = HashSet::new();
     if !marked.is_empty() {
-        let found = referenced_names(base, &marked).await;
+        let found = referenced_names(base, &marked, i64::MIN).await;
         known = found.map_err(|e| e.to_string())?;
     }
     let left: Vec<&ObjectRef> = asked()
@@ -428,16 +429,20 @@ async fn ingest(
 
     // Once, and once more if an object of a shared file turns out to be in the table by itself.
     let mut stats: Option<CommitStats> = None;
+    // The ones an earlier attempt claimed, once the table was seen not to have them.
+    let mut checked: HashSet<usize> = HashSet::new();
     loop {
         alone.sort_unstable();
         let work: Vec<_> = alone
             .iter()
-            .map(|&i| prepare(deps, base, &known, &jobs[i].object))
+            .map(|&i| prepare(deps, base, &known, &jobs[i].object, checked.contains(&i)))
             .collect();
+        let mut resumed = Vec::new();
         let done: Vec<_> = stream::iter(work).buffered(IN_FLIGHT).collect().await;
         for (i, result) in alone.drain(..).zip(done) {
             match result {
                 Ok(Prepared::Done(outcome)) => count(outcome, counts),
+                Ok(Prepared::Resumed(object)) => resumed.push((i, object)),
                 Ok(Prepared::Written { set, .. }) => pending.push(Pending {
                     jobs: vec![i],
                     set,
@@ -447,6 +452,29 @@ async fn ingest(
                     eprintln!("failed {}: {e}", jobs[i].object.key);
                     fail(&jobs[i], failed);
                 }
+            }
+        }
+        if !resumed.is_empty() {
+            let (ids, objects): (Vec<_>, Vec<_>) = resumed.into_iter().unzip();
+            match ingested_before(deps, &objects).await {
+                Ok(found) => {
+                    for (i, found) in ids.into_iter().zip(found) {
+                        if found {
+                            count(Outcome::Duplicate(DupReason::AlreadyReferenced), counts);
+                        } else {
+                            checked.insert(i);
+                            alone.push(i);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("table check of {} retried objects: {e}", ids.len());
+                    ids.into_iter().for_each(|i| fail(&jobs[i], failed));
+                }
+            }
+            // Written in one more turn, and committed together with the rest.
+            if !alone.is_empty() {
+                continue;
             }
         }
         if pending.is_empty() {
