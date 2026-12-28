@@ -3,11 +3,11 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.2] - 2026-12-28
 
 ### Added
 
-- `examples/grafana`: eleven detection rules, alerts and a dashboard on top of the table. it needs no change in floe.
+- `examples/grafana`: eleven detection rules, alerts and a dashboard on top of the table. It needs no change in floe.
 - `SECURITY.md`, a weekly check of the dependencies for known vulnerabilities, Terraform tests in CI, and tests before every release.
 
 ### Changed
