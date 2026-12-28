@@ -174,7 +174,7 @@ Set `alarm_sns_topic_arn` and floe tells you. Each alarm says what to look at, a
 | `floe-no-logs` | Almost no files in 24 hours: the trail was stopped, or the bucket's events do not arrive (`no_logs_alarm_enabled`). |
 | `floe-ingest-stuck` | Files wait and the Lambda does not take them. |
 | `floe-ingest-errors` | The Lambda crashed, or the daily check could not finish. |
-| `floe-maintenance-failed-ddl`, `-dml` | `VACUUM` or `OPTIMIZE` failed. No event is lost, but cost grows. |
+| `floe-maintenance-failed-dml`, `-ddl` | `VACUUM` (dml) or `OPTIMIZE` (ddl) failed. No event is lost, but cost grows. |
 | `floe-schedule-failed` | A daily job could not start. |
 
 ### Existing bucket

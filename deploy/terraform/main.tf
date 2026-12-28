@@ -711,12 +711,13 @@ resource "aws_athena_workgroup" "scheduled" {
   }
 }
 
-# On for as long as the last run of a daily statement is a failed one, and a bit more so it does not go off
+# One per kind of statement, because CloudWatch counts them apart: VACUUM is DML; OPTIMIZE and the retention
+# setting are DDL (seen in AWS). On for as long as the last run of a daily statement is a failed one, and a bit more so it does not go off
 # and on between two that fail.
 resource "aws_cloudwatch_metric_alarm" "maintenance_failed" {
-  for_each            = var.maintenance_enabled ? { DDL = "VACUUM (or the retention setting before it)", DML = "OPTIMIZE" } : {}
+  for_each            = toset(var.maintenance_enabled ? ["DDL", "DML"] : [])
   alarm_name          = "${var.name_prefix}maintenance-failed-${lower(each.key)}"
-  alarm_description   = "floe's daily ${each.value} failed. No event is lost, but storage and query cost grow until it works. See the query history of the Athena workgroup ${aws_athena_workgroup.scheduled[0].name}."
+  alarm_description   = "floe's daily maintenance failed (VACUUM, OPTIMIZE or the retention setting). No event is lost, but storage and query cost grow until it works. See the query history of the Athena workgroup ${aws_athena_workgroup.scheduled[0].name}."
   namespace           = "AWS/Athena"
   metric_name         = "TotalExecutionTime"
   statistic           = "SampleCount"

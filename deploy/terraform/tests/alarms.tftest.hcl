@@ -43,7 +43,7 @@ run "every_alarm_notifies_when_it_starts_and_when_it_ends" {
   }
   assert {
     condition     = length(aws_cloudwatch_metric_alarm.no_logs) == 1 && join(",", keys(aws_cloudwatch_metric_alarm.maintenance_failed)) == "DDL,DML"
-    error_message = "the alarms for no logs, VACUUM (DDL) and OPTIMIZE (DML) are on by default"
+    error_message = "the alarms for no logs, VACUUM (DML) and OPTIMIZE (DDL) are on by default"
   }
 }
 
