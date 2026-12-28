@@ -1,0 +1,428 @@
+{
+ "uid": "floe-cloudtrail",
+ "title": "CloudTrail",
+ "tags": [
+  "floe"
+ ],
+ "timezone": "utc",
+ "schemaVersion": 41,
+ "refresh": "",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "In this period",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 4
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "/.*/"
+    },
+    "colorMode": "none",
+    "graphMode": "none"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT count(*) AS \"Events\", count(DISTINCT coalesce(user_identity.session_context.session_issuer.arn, user_identity.arn, user_identity.invoked_by, '-')) AS \"Identities\",\n       count_if(read_only = false) AS \"Changes\", count_if((error_code LIKE '%AccessDenied%' OR error_code LIKE '%UnauthorizedOperation%')) AS \"Access denied\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)",
+     "format": 1,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "alertlist",
+   "title": "Findings of the last 3 days",
+   "description": "What the rules see now, in any period you pick above.",
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 12,
+    "h": 10
+   },
+   "options": {
+    "viewMode": "list",
+    "groupMode": "default",
+    "sortOrder": 3,
+    "maxItems": 50,
+    "folder": null,
+    "alertInstanceLabelFilter": "{rule=~\".+\"}",
+    "stateFilter": {
+     "firing": true,
+     "error": true,
+     "pending": false,
+     "noData": false,
+     "normal": false,
+     "recovering": false
+    }
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   }
+  },
+  {
+   "id": 3,
+   "type": "table",
+   "title": "Latest changes",
+   "description": "Newest 100 calls that change something and worked. Leaves out calls that AWS services make on their own, and Athena queries.",
+   "gridPos": {
+    "x": 12,
+    "y": 4,
+    "w": 12,
+    "h": 10
+   },
+   "options": {},
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Time"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 165
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Action"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 210
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "From"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     }
+    ]
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT event_time AS \"Time\", event_name AS \"Action\", regexp_replace(regexp_replace(coalesce(user_identity.session_context.session_issuer.arn, user_identity.arn, user_identity.invoked_by, '-'), '^arn:[^:]*:[^:]*:[^:]*:[^:]*:', ''), '^(role|user)/.*/', '$1/') AS \"Who\", source_ip_address AS \"From\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)\n  AND read_only = false AND user_identity.invoked_by IS NULL AND error_code IS NULL\n  AND event_name <> 'StartQueryExecution'\nORDER BY event_time DESC\nLIMIT 100",
+     "format": 1,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "timeseries",
+   "title": "Events per hour",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 14,
+    "w": 12,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     },
+     "min": 0,
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 80,
+      "lineWidth": 0,
+      "barAlignment": 1,
+      "barMaxWidth": 24
+     }
+    },
+    "overrides": []
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT date_trunc('hour', event_time) AS time, count(*) AS \"Events\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)\nGROUP BY 1\nORDER BY 1",
+     "format": 0,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Access denied per hour",
+   "description": "",
+   "gridPos": {
+    "x": 12,
+    "y": 14,
+    "w": 12,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "orange"
+     },
+     "min": 0,
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 80,
+      "lineWidth": 0,
+      "barAlignment": 1,
+      "barMaxWidth": 24
+     }
+    },
+    "overrides": []
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT date_trunc('hour', event_time) AS time, count_if((error_code LIKE '%AccessDenied%' OR error_code LIKE '%UnauthorizedOperation%')) AS \"Access denied\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)\nGROUP BY 1\nORDER BY 1",
+     "format": 0,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "type": "table",
+   "title": "Most active identities",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 22,
+    "w": 12,
+    "h": 9
+   },
+   "options": {},
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Events"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Changes"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     }
+    ]
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT regexp_replace(regexp_replace(coalesce(user_identity.session_context.session_issuer.arn, user_identity.arn, user_identity.invoked_by, '-'), '^arn:[^:]*:[^:]*:[^:]*:[^:]*:', ''), '^(role|user)/.*/', '$1/') AS \"Who\", count(*) AS \"Events\", count_if(read_only = false) AS \"Changes\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)\nGROUP BY 1\nORDER BY 2 DESC\nLIMIT 20",
+     "format": 1,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "type": "table",
+   "title": "What was denied",
+   "description": "",
+   "gridPos": {
+    "x": 12,
+    "y": 22,
+    "w": 12,
+    "h": 9
+   },
+   "options": {},
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Service"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 180
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Action"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 190
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Times"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 80
+       }
+      ]
+     }
+    ]
+   },
+   "datasource": {
+    "type": "grafana-athena-datasource",
+    "uid": "floe-athena"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-athena-datasource",
+      "uid": "floe-athena"
+     },
+     "rawSQL": "SELECT regexp_replace(regexp_replace(coalesce(user_identity.session_context.session_issuer.arn, user_identity.arn, user_identity.invoked_by, '-'), '^arn:[^:]*:[^:]*:[^:]*:[^:]*:', ''), '^(role|user)/.*/', '$1/') AS \"Who\", replace(event_source, '.amazonaws.com', '') AS \"Service\", event_name AS \"Action\",\n       count(*) AS \"Times\"\nFROM cloudtrail\nWHERE $__timeFilter(event_time)\n  AND (error_code LIKE '%AccessDenied%' OR error_code LIKE '%UnauthorizedOperation%')\nGROUP BY 1, 2, 3\nORDER BY 4 DESC\nLIMIT 20",
+     "format": 1,
+     "connectionArgs": {
+      "region": "__default",
+      "catalog": "__default",
+      "database": "__default",
+      "resultReuseEnabled": false
+     }
+    }
+   ]
+  }
+ ]
+}

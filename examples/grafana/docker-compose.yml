@@ -1,0 +1,26 @@
+services:
+  grafana:
+    image: grafana/grafana-oss:13.0.2
+    restart: unless-stopped
+    mem_limit: 1g
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    environment:
+      AWS_REGION: ${AWS_REGION:?}
+      # Leave these three empty on EC2 or ECS: the role of the machine is used.
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      FLOE_DATABASE: ${FLOE_DATABASE:-floe}
+      FLOE_WORKGROUP: ${FLOE_WORKGROUP:-floe-maintenance}
+      FLOE_ALERT_TYPE: ${FLOE_ALERT_TYPE:?slack, discord, teams, googlechat or webhook}
+      FLOE_ALERT_URL: ${FLOE_ALERT_URL:?}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
+      GF_DATABASE_WAL: "true" # Fewer "database is locked" errors when many alerts start together.
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-athena-datasource@3.4.3
+      # Without this the plugin does not see the AWS_ variables.
+      GF_PLUGINS_FORWARD_HOST_ENV_VARS: grafana-athena-datasource
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - data:/var/lib/grafana # Remembers what was already sent. Without it, findings are sent again.
+volumes:
+  data:

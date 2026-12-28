@@ -25,6 +25,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets --features floe/test-hooks -- -D warnings
       - run: cargo test --workspace --features floe/test-hooks
 
+  grafana-rules:
+    name: Grafana example rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: provisioning/ matches rules/
+        run: python3 examples/grafana/build.py && git diff --exit-code examples/grafana
+      - name: Every rule against made-up events, in Trino
+        run: python3 examples/grafana/tests/test_rules.py
+
   e2e-local:
     name: e2e local (RustFS + iceberg REST)
     # Manual only: needs docker and uv; not run on every push.

@@ -1,0 +1,12 @@
+# FLOE_ALERT_TYPE: slack, discord, teams, googlechat or webhook. All of them take one URL.
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: floe
+    receivers:
+      - uid: floe
+        type: $FLOE_ALERT_TYPE
+        # A finding "resolves" when it is older than 3 days. That says nothing, so do not send it.
+        disableResolveMessage: true
+        settings:
+          url: $FLOE_ALERT_URL

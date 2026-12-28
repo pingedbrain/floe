@@ -5,5 +5,6 @@ deploy/terraform/*.tfstate.*
 deploy/terraform/*.zip
 deploy/terraform/tfplan*
 deploy/terraform/terraform.tfvars
+__pycache__/
 # private notes, never published
 .private/

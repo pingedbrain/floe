@@ -1,0 +1,871 @@
+{
+ "apiVersion": 1,
+ "groups": [
+  {
+   "orgId": 1,
+   "name": "floe",
+   "folder": "floe",
+   "interval": "15m",
+   "rules": [
+    {
+     "uid": "floe-access-denied-burst",
+     "title": "Many access denied errors from one identity",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "medium",
+      "rule": "access-denied-burst"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Usually a broken role or a new deploy. If it is a person or a key trying many services, treat it as a stolen credential. The limit is 20 per identity and hour; change it to fit your account."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT coalesce(user_identity.session_context.session_issuer.arn, user_identity.arn,\n                user_identity.principal_id, user_identity.invoked_by, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account,\n       cast(date_trunc('hour', event_time) AS varchar) AS hour,\n       count(*) AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND (error_code LIKE '%AccessDenied%' OR error_code LIKE '%UnauthorizedOperation%')\nGROUP BY 1, 2, 3\nHAVING count(*) >= 20",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-access-key-created",
+     "title": "New IAM access key",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "medium",
+      "rule": "access-key-created"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Confirm with the person. Long-lived keys are a common way to keep access after a break-in; prefer roles."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(response_elements, '$.accessKey.userName'),\n                json_extract_scalar(request_parameters, '$.userName'), '-') AS target, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND event_source = 'iam.amazonaws.com'\n  AND event_name = 'CreateAccessKey'\n  AND error_code IS NULL",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-admin-policy",
+     "title": "Administrator permissions granted",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "admin-policy"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Check that this identity should be an administrator. Matches the AWS policy AdministratorAccess, and policies that allow every action on every resource without conditions."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "WITH e AS (\n  SELECT *, try(json_extract(json_extract_scalar(request_parameters, '$.policyDocument'), '$.Statement')) AS st\n  FROM cloudtrail\n  WHERE event_time >= current_timestamp - interval '3' day\n    AND event_source = 'iam.amazonaws.com'\n    AND event_name IN ('AttachUserPolicy', 'AttachRolePolicy', 'AttachGroupPolicy',\n                       'PutUserPolicy', 'PutRolePolicy', 'PutGroupPolicy',\n                       'CreatePolicy', 'CreatePolicyVersion')\n    AND error_code IS NULL\n)\nSELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.userName'),\n                json_extract_scalar(request_parameters, '$.roleName'),\n                json_extract_scalar(request_parameters, '$.groupName'),\n                json_extract_scalar(request_parameters, '$.policyName'),\n                json_extract_scalar(request_parameters, '$.policyArn'), '-') AS target, 1 AS value\nFROM e\nWHERE json_extract_scalar(request_parameters, '$.policyArn') LIKE '%:iam::aws:policy/AdministratorAccess'\n   -- \"Statement\" can be one object or a list, and so can \"Action\" and \"Resource\".\n   OR any_match(\n        CASE WHEN json_array_length(st) IS NULL THEN ARRAY[st] ELSE cast(st AS array(json)) END,\n        s -> json_extract_scalar(s, '$.Effect') = 'Allow'\n          AND json_extract(s, '$.Condition') IS NULL\n          AND (json_extract_scalar(s, '$.Action') IN ('*', '*:*')\n               OR json_array_contains(json_extract(s, '$.Action'), '*')\n               OR json_array_contains(json_extract(s, '$.Action'), '*:*'))\n          AND (json_extract_scalar(s, '$.Resource') = '*'\n               OR json_array_contains(json_extract(s, '$.Resource'), '*')))",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-console-login-without-mfa",
+     "title": "Console login without MFA",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "console-login-without-mfa"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Turn on MFA for this user. Federated and SSO logins are left out: their MFA happens at the identity provider and CloudTrail cannot see it."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND event_name = 'ConsoleLogin'\n  AND user_identity.type IN ('IAMUser', 'Root')\n  AND json_extract_scalar(response_elements, '$.ConsoleLogin') = 'Success'\n  AND json_extract_scalar(additional_event_data, '$.MFAUsed') = 'No'",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-guardduty-disabled",
+     "title": "GuardDuty turned off",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical",
+      "rule": "guardduty-disabled"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Turn it on again and review what the same identity did before and after."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.detectorId'), '-') AS target, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND event_source = 'guardduty.amazonaws.com'\n  AND error_code IS NULL\n  AND (event_name IN ('DeleteDetector', 'StopMonitoringMembers', 'DisassociateMembers', 'DeleteMembers',\n                      'DisassociateFromAdministratorAccount', 'DisassociateFromMasterAccount')\n       OR (event_name = 'UpdateDetector'\n           AND json_extract_scalar(request_parameters, '$.enable') = 'false'))",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-kms-key-disabled",
+     "title": "KMS key disabled or scheduled for deletion",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "kms-key-disabled"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "If it was not planned, cancel the deletion before the waiting period ends (7 to 30 days) or enable the key again. After that, the data it encrypted is lost."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.keyId'), '-') AS target, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND event_source = 'kms.amazonaws.com'\n  AND event_name IN ('ScheduleKeyDeletion', 'DisableKey', 'DeleteImportedKeyMaterial')\n  AND error_code IS NULL",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-no-recent-logs",
+     "title": "No new CloudTrail logs in 24 hours",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "no-recent-logs"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "The other rules see nothing while this fires. Check that the trail is logging, then the dead-letter queue and the errors of the floe Lambda."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT 'cloudtrail' AS source, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\nHAVING coalesce(max(event_time), timestamp '1970-01-01') < current_timestamp - interval '1' day",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-port-open-to-internet",
+     "title": "Port open to the internet",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "port-open-to-internet"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Close it, or limit it to known addresses. Rules only for port 80 or only for port 443 are not reported. For ModifySecurityGroupRules the log does not say if the rule is inbound or outbound, so every change to 0.0.0.0/0 is reported."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "WITH e AS (\n  SELECT *,\n         coalesce(try(cast(json_extract(request_parameters, '$.ipPermissions.items') AS array(json))), ARRAY[]) AS perms\n  FROM cloudtrail\n  WHERE event_time >= current_timestamp - interval '3' day\n    AND event_source = 'ec2.amazonaws.com'\n    AND event_name IN ('AuthorizeSecurityGroupIngress', 'ModifySecurityGroupRules')\n    AND error_code IS NULL\n    AND regexp_like(request_parameters, '\"(0\\.0\\.0\\.0|::)/0\"')\n)\nSELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.groupId'),\n                json_extract_scalar(request_parameters, '$.groupName'),\n                json_extract_scalar(request_parameters, '$.ModifySecurityGroupRulesRequest.GroupId'), '-') AS target,\n       1 AS value\nFROM e\nWHERE event_name = 'ModifySecurityGroupRules'\n   -- The old form of the call has the rule at the top level, without a list.\n   OR any_match(\n        CASE WHEN cardinality(perms) = 0 THEN ARRAY[json_parse(request_parameters)] ELSE perms END,\n        p -> regexp_like(json_format(p), '\"(0\\.0\\.0\\.0|::)/0\"')\n          AND NOT (coalesce(json_extract_scalar(p, '$.fromPort'), '-') IN ('80', '443')\n                   AND json_extract_scalar(p, '$.fromPort') = coalesce(json_extract_scalar(p, '$.toPort'), '-')))",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-public-bucket",
+     "title": "S3 bucket made public or its public access block removed",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "high",
+      "rule": "public-bucket"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Check that the bucket is meant to be public. If not, turn Block Public Access back on. A policy with a condition is not reported."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "WITH e AS (\n  SELECT *, json_extract(request_parameters, '$.bucketPolicy.Statement') AS st\n  FROM cloudtrail\n  WHERE event_time >= current_timestamp - interval '3' day\n    AND event_source = 's3.amazonaws.com'\n    AND event_name IN ('CreateBucket', 'PutBucketAcl', 'PutBucketPolicy',\n                       'PutBucketPublicAccessBlock', 'DeleteBucketPublicAccessBlock',\n                       'PutAccountPublicAccessBlock', 'DeleteAccountPublicAccessBlock')\n    AND error_code IS NULL\n)\nSELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.bucketName'), '-') AS target, 1 AS value\nFROM e\nWHERE event_name IN ('DeleteBucketPublicAccessBlock', 'DeleteAccountPublicAccessBlock')\n   OR (event_name IN ('PutBucketPublicAccessBlock', 'PutAccountPublicAccessBlock')\n       AND regexp_like(request_parameters, ':\\s*\"?false'))\n   OR (event_name IN ('CreateBucket', 'PutBucketAcl')\n       AND regexp_like(request_parameters, 'global/(AllUsers|AuthenticatedUsers)|\"(public-read|public-read-write|authenticated-read)\"'))\n   OR any_match(\n        CASE WHEN json_array_length(st) IS NULL THEN ARRAY[st] ELSE cast(st AS array(json)) END,\n        s -> json_extract_scalar(s, '$.Effect') = 'Allow'\n          AND json_extract(s, '$.Condition') IS NULL\n          AND (json_extract_scalar(s, '$.Principal') = '*'\n               OR json_extract_scalar(s, '$.Principal.AWS') = '*'\n               OR json_array_contains(json_extract(s, '$.Principal.AWS'), '*')))",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-root-usage",
+     "title": "Root user activity",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical",
+      "rule": "root-usage"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Ask the account owner. If nobody did it, reset the root password, delete any root access key and review the session. One alert per account, source IP and hour."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT coalesce(recipient_account_id, '-') AS account,\n       coalesce(source_ip_address, '-') AS source_ip,\n       cast(date_trunc('hour', event_time) AS varchar) AS hour,\n       count(*) AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND user_identity.type = 'Root'\n  AND user_identity.invoked_by IS NULL\n  AND coalesce(event_type, '-') <> 'AwsServiceEvent'\nGROUP BY 1, 2, 3",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "floe-trail-tampering",
+     "title": "CloudTrail trail stopped or changed",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical",
+      "rule": "trail-tampering"
+     },
+     "annotations": {
+      "summary": "{{ range $k, $v := $labels }}{{ if not (match \"^(__|alertname|grafana_folder)\" $k) }}{{ $k }}: {{ $v }}\n{{ end }}{{ end }}",
+      "description": "Check who did it and why. If it was not planned, start the trail again: from this moment floe may stop receiving logs."
+     },
+     "notification_settings": {
+      "receiver": "floe",
+      "group_by": [
+       "grafana_folder",
+       "alertname",
+       "account",
+       "arn",
+       "event_name",
+       "hour"
+      ],
+      "group_wait": "10s",
+      "group_interval": "1m",
+      "repeat_interval": "30d"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "datasourceUid": "floe-athena",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "A",
+        "datasource": {
+         "type": "grafana-athena-datasource",
+         "uid": "floe-athena"
+        },
+        "rawSQL": "SELECT DISTINCT event_id, cast(event_time AS varchar) AS time, event_name,\n       coalesce(user_identity.arn, '-') AS arn,\n       coalesce(recipient_account_id, '-') AS account, coalesce(aws_region, '-') AS region,\n       coalesce(source_ip_address, '-') AS source_ip,\n       coalesce(json_extract_scalar(request_parameters, '$.name'),\n                json_extract_scalar(request_parameters, '$.trailName'), '-') AS target, 1 AS value\nFROM cloudtrail\nWHERE event_time >= current_timestamp - interval '3' day\n  AND event_source = 'cloudtrail.amazonaws.com'\n  AND event_name IN ('StopLogging', 'DeleteTrail', 'UpdateTrail', 'PutEventSelectors')\n  AND error_code IS NULL",
+        "format": 1,
+        "connectionArgs": {
+         "region": "__default",
+         "catalog": "__default",
+         "database": "__default",
+         "resultReuseEnabled": false
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

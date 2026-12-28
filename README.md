@@ -66,6 +66,7 @@ What is in the code today:
 - `deploy/terraform`: the whole AWS stack (bucket, notification, queues, ledger, Glue database, Lambda, IAM).
 - `bench/`: synthetic CloudTrail generator and the benchmark runner (see `docs/benchmark.md`).
 - `examples/queries.sql`: Athena queries.
+- [`examples/grafana`](examples/grafana/README.md): detection rules, alerts and a dashboard on top of the table.
 
 Design decisions and their reasons are in `docs/design.md`; compaction, which Athena runs once a day, is in `docs/compaction.md`.
 
@@ -243,7 +244,7 @@ LIMIT 100;
 ```
 
 More queries (deletes, console logins without MFA, root usage, errors by service, access-denied spikes)
-are in [`examples/queries.sql`](examples/queries.sql).
+are in [`examples/queries.sql`](examples/queries.sql). For alerts and a dashboard, see [`examples/grafana`](examples/grafana/README.md).
 
 ## Benchmark headline
 

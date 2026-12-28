@@ -1,0 +1,39 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunQueries",
+      "Effect": "Allow",
+      "Action": ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution", "athena:GetWorkGroup"],
+      "Resource": "arn:aws:athena:REGION:ACCOUNT:workgroup/floe-maintenance"
+    },
+    {
+      "Sid": "ReadTable",
+      "Effect": "Allow",
+      "Action": ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+      "Resource": [
+        "arn:aws:glue:REGION:ACCOUNT:catalog",
+        "arn:aws:glue:REGION:ACCOUNT:database/floe",
+        "arn:aws:glue:REGION:ACCOUNT:table/floe/cloudtrail"
+      ]
+    },
+    {
+      "Sid": "ListWarehouse",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": "arn:aws:s3:::floe-warehouse-ACCOUNT-REGION"
+    },
+    {
+      "Sid": "ReadData",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::floe-warehouse-ACCOUNT-REGION/*"
+    },
+    {
+      "Sid": "WriteQueryResults",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::floe-warehouse-ACCOUNT-REGION/athena-results/*"
+    }
+  ]
+}
