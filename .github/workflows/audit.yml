@@ -1,0 +1,23 @@
+name: audit
+
+# Known vulnerabilities in the dependencies. GitHub emails the maintainer when a scheduled run fails.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  push:
+    branches: [main]
+    paths: [Cargo.lock, .github/workflows/audit.yml]
+  pull_request:
+    paths: [Cargo.lock, .github/workflows/audit.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo install --locked --version 0.23.0 cargo-audit
+      - run: cargo audit

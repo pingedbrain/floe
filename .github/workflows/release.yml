@@ -14,8 +14,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tests:
+    # Nothing is built or published if this fails.
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   draft:
     name: create draft release
+    needs: tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
