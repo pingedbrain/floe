@@ -1137,7 +1137,7 @@ async fn objects_larger_than_the_memory_budget_fail_alone() {
         messages.insert(i, (format!("big{i}"), s3_body(BUCKET, &key, &etag)));
     }
     let out = handle(&deps, event_of(&messages)).await;
-    assert_eq!(failed_ids(&out), vec!["big1", "big0"]);
+    assert_eq!(failed_ids(&out), vec!["big0", "big1"]);
     assert_eq!(total_records(&deps).await, Some("12".into()));
 }
 
