@@ -24,8 +24,12 @@ locals {
   partition  = data.aws_partition.current.partition
   # Visibility must cover the worst case of one batch: 6 x (timeout + batch window) (AWS guidance for SQS event sources).
   queue_visibility_s = 6 * (var.lambda_timeout_s + var.batch_window_s)
-  glue_database      = var.glue_database
-  fn_name            = "${var.name_prefix}ingest"
+  # The most a file takes to use up its receives and reach the DLQ.
+  give_up_s     = local.max_receives * local.queue_visibility_s
+  max_receives  = 5
+  alarm_actions = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
+  glue_database = var.glue_database
+  fn_name       = "${var.name_prefix}ingest"
   # Known before the trail exists, so the bucket policy can reference it without a dependency cycle.
   trail_arn = "arn:${local.partition}:cloudtrail:${var.region}:${local.account_id}:trail/${var.name_prefix}trail"
 
@@ -128,8 +132,8 @@ resource "aws_cloudtrail" "this" {
   count                         = var.create_trail ? 1 : 0
   name                          = "${var.name_prefix}trail"
   s3_bucket_name                = aws_s3_bucket.logs[0].id
-  is_multi_region_trail         = false
-  include_global_service_events = false
+  is_multi_region_trail         = var.trail_multi_region
+  include_global_service_events = var.trail_multi_region
   enable_log_file_validation    = false
 
   event_selector {
@@ -147,21 +151,64 @@ resource "aws_sqs_queue" "dlq" {
   message_retention_seconds = 1209600
 }
 
-# Any message in the DLQ is a failed object: alarm on the first one.
+# Any message in the DLQ is a failed object: alarm on the first one. The daily retry empties the DLQ while
+# it tries them again, so the alarm looks back for longer than that takes: OK means they were ingested.
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   alarm_name          = "${var.name_prefix}ingest-dlq-not-empty"
-  alarm_description   = "floe ingest DLQ has messages: failed S3 objects. Redrive: see deploy/terraform/README.md."
+  alarm_description   = "floe ingest DLQ has messages: CloudTrail files that could not be ingested. The Lambda's log says why. floe tries them again every day, and this alarm stays on until they are in the table. See deploy/terraform/README.md."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   statistic           = "Maximum"
   dimensions          = { QueueName = aws_sqs_queue.dlq.name }
   period              = 300
-  evaluation_periods  = 1
+  evaluation_periods  = min(288, ceil((local.give_up_s + 1800) / 300)) # 288: AWS allows one day.
+  datapoints_to_alarm = 1
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
-  ok_actions          = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+}
+
+# No logs arrive: the trail was stopped, or the bucket's events no longer reach the queue. CloudTrail
+# delivers every few minutes, and floe's own activity makes events even in an idle account, though only in
+# the 3 or 4 hours when its daily jobs run. The daily reconcile also sends the files that were not
+# notified, all in the same hour. So: at most 2 hours with messages in the last 24.
+resource "aws_cloudwatch_metric_alarm" "no_logs" {
+  count               = var.no_logs_alarm_enabled ? 1 : 0
+  alarm_name          = "${var.name_prefix}no-logs"
+  alarm_description   = "floe got almost no CloudTrail files in the last 24 hours. Check that the trail is logging and that the bucket's object events reach the queue."
+  namespace           = "AWS/SQS"
+  metric_name         = "NumberOfMessagesSent"
+  statistic           = "Sum"
+  dimensions          = { QueueName = aws_sqs_queue.ingest.name }
+  period              = 3600
+  evaluation_periods  = 24
+  datapoints_to_alarm = 22
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  # The queue reports zeros while the Lambda polls it. No data at all is a stack younger than a day.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = local.alarm_actions
+  ok_actions         = local.alarm_actions
+}
+
+# Files wait and nobody takes them: the Lambda is throttled, or its trigger is off. SQS deletes them after 4
+# days. A file that fails is waiting too, for up to give_up_s.
+resource "aws_cloudwatch_metric_alarm" "queue_stuck" {
+  alarm_name          = "${var.name_prefix}ingest-stuck"
+  alarm_description   = "CloudTrail files wait in floe's queue for too long. Check that the Lambda runs: throttling (account concurrency), or a disabled SQS trigger."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  statistic           = "Maximum"
+  dimensions          = { QueueName = aws_sqs_queue.ingest.name }
+  period              = 300
+  evaluation_periods  = 3
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = local.give_up_s + 3600
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
 }
 
 resource "aws_sqs_queue" "ingest" {
@@ -170,7 +217,7 @@ resource "aws_sqs_queue" "ingest" {
   message_retention_seconds  = 345600
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
-    maxReceiveCount     = 5
+    maxReceiveCount     = local.max_receives
   })
 }
 
@@ -184,7 +231,7 @@ resource "aws_sqs_queue" "backfill" {
   message_retention_seconds  = 345600
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
-    maxReceiveCount     = 5
+    maxReceiveCount     = local.max_receives
   })
 }
 
@@ -419,6 +466,16 @@ data "aws_iam_policy_document" "lambda" {
     }
   }
 
+  # The daily retry of the failed files: SQS moves them with the caller's permissions.
+  dynamic "statement" {
+    for_each = var.reconcile_enabled ? [1] : []
+    content {
+      sid       = "RetryFailed"
+      actions   = ["sqs:StartMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+      resources = [aws_sqs_queue.dlq.arn]
+    }
+  }
+
   # Glue Iceberg catalog: the table is created by the function on first run.
   statement {
     sid = "GlueCatalog"
@@ -504,6 +561,31 @@ resource "aws_lambda_event_source_mapping" "backfill" {
   }
 }
 
+# ---------------------------------------------------------------- daily jobs
+
+# Their own group, because CloudWatch counts the schedules that could not start per group.
+resource "aws_scheduler_schedule_group" "floe" {
+  name = "${var.name_prefix}daily"
+}
+
+# A schedule that cannot start its job leaves no other trace: no invocation, no query, no error.
+resource "aws_cloudwatch_metric_alarm" "schedule_failed" {
+  alarm_name          = "${var.name_prefix}schedule-failed"
+  alarm_description   = "One of floe's daily jobs could not be started. Check the roles that EventBridge Scheduler uses."
+  namespace           = "AWS/Scheduler"
+  metric_name         = "InvocationDroppedCount"
+  statistic           = "Sum"
+  dimensions          = { ScheduleGroup = aws_scheduler_schedule_group.floe.name }
+  period              = 3600
+  evaluation_periods  = local.daily_job_hours
+  datapoints_to_alarm = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+}
+
 # ---------------------------------------------------------------- reconcile (scheduled)
 
 # S3 can miss notifications, above all in the minutes after they are configured, and never resends
@@ -511,6 +593,7 @@ resource "aws_lambda_event_source_mapping" "backfill" {
 # not know (docs/design.md 8.9).
 resource "aws_scheduler_schedule" "reconcile" {
   count                        = var.reconcile_enabled ? 1 : 0
+  group_name                   = aws_scheduler_schedule_group.floe.name
   name                         = "${var.name_prefix}reconcile"
   schedule_expression          = var.reconcile_schedule
   schedule_expression_timezone = "UTC"
@@ -528,6 +611,10 @@ resource "aws_scheduler_schedule" "reconcile" {
         prefix        = var.source_prefix
         lookback_days = var.reconcile_lookback_days
         queue_url     = aws_sqs_queue.ingest.id
+        retry_failed = {
+          dlq_arn   = aws_sqs_queue.dlq.arn
+          queue_arn = aws_sqs_queue.ingest.arn
+        }
       }
     })
     # Retries of the delivery. A run that fails is retried by Lambda (two more times).
@@ -561,10 +648,9 @@ resource "aws_iam_role_policy" "reconcile" {
   policy = data.aws_iam_policy_document.reconcile[0].json
 }
 
-# A run that fails leaves no message in the DLQ, so it needs its own alarm. It also sees an ingest
+# A reconcile run that fails leaves no message in the DLQ, so it needs its own alarm. It also sees an ingest
 # invocation that crashes or times out.
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
-  count               = var.reconcile_enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}ingest-errors"
   alarm_description   = "A floe Lambda invocation failed: a reconcile run that could not check everything, or an ingest batch that crashed or timed out. See the log group."
   namespace           = "AWS/Lambda"
@@ -576,8 +662,14 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
-  ok_actions          = var.alarm_sns_topic_arn == null ? [] : [var.alarm_sns_topic_arn]
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+}
+
+# Only with reconcile until 0.2.
+moved {
+  from = aws_cloudwatch_metric_alarm.lambda_errors[0]
+  to   = aws_cloudwatch_metric_alarm.lambda_errors
 }
 
 # ---------------------------------------------------------------- maintenance (Athena, scheduled)
@@ -598,6 +690,45 @@ resource "aws_athena_workgroup" "maintenance" {
       output_location = "s3://${aws_s3_bucket.warehouse.id}/athena-results/"
     }
   }
+}
+
+# The scheduled statements run in a workgroup of their own: people query in the one above, and their typos
+# are not failed maintenance.
+resource "aws_athena_workgroup" "scheduled" {
+  count         = var.maintenance_enabled ? 1 : 0
+  name          = "${var.name_prefix}maintenance-jobs"
+  force_destroy = true
+
+  configuration {
+    enforce_workgroup_configuration    = true
+    publish_cloudwatch_metrics_enabled = true
+    engine_version {
+      selected_engine_version = "Athena engine version 3"
+    }
+    result_configuration {
+      output_location = "s3://${aws_s3_bucket.warehouse.id}/athena-results/"
+    }
+  }
+}
+
+# On for as long as the last run of a daily statement is a failed one, and a bit more so it does not go off
+# and on between two that fail.
+resource "aws_cloudwatch_metric_alarm" "maintenance_failed" {
+  for_each            = var.maintenance_enabled ? { DDL = "VACUUM (or the retention setting before it)", DML = "OPTIMIZE" } : {}
+  alarm_name          = "${var.name_prefix}maintenance-failed-${lower(each.key)}"
+  alarm_description   = "floe's daily ${each.value} failed. No event is lost, but storage and query cost grow until it works. See the query history of the Athena workgroup ${aws_athena_workgroup.scheduled[0].name}."
+  namespace           = "AWS/Athena"
+  metric_name         = "TotalExecutionTime"
+  statistic           = "SampleCount"
+  dimensions          = { WorkGroup = aws_athena_workgroup.scheduled[0].name, QueryState = "FAILED", QueryType = each.key }
+  period              = 3600
+  evaluation_periods  = local.daily_job_hours
+  datapoints_to_alarm = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
 }
 
 data "aws_iam_policy_document" "assume_scheduler" {
@@ -623,7 +754,7 @@ data "aws_iam_policy_document" "scheduler" {
   statement {
     sid       = "AthenaStart"
     actions   = ["athena:StartQueryExecution", "athena:GetQueryExecution"]
-    resources = [aws_athena_workgroup.maintenance[0].arn]
+    resources = [aws_athena_workgroup.scheduled[0].arn]
   }
 
   # Athena runs the maintenance statement with the caller's identity, so it needs the table.
@@ -669,6 +800,8 @@ resource "aws_iam_role_policy" "scheduler" {
 
 locals {
   maintenance_table = "${local.glue_database}.${var.table_name}"
+  # Hours that the alarm of a daily job looks back.
+  daily_job_hours = 26
   # Retention is a table property read by VACUUM; set it right before each VACUUM.
   maintenance_jobs = var.maintenance_enabled ? {
     retention = {
@@ -689,6 +822,7 @@ locals {
 resource "aws_scheduler_schedule" "maintenance" {
   for_each                     = local.maintenance_jobs
   name                         = "${var.name_prefix}maintenance-${each.key}"
+  group_name                   = aws_scheduler_schedule_group.floe.name
   schedule_expression          = each.value.schedule
   schedule_expression_timezone = "UTC"
 
@@ -701,7 +835,7 @@ resource "aws_scheduler_schedule" "maintenance" {
     role_arn = aws_iam_role.scheduler[0].arn
     input = jsonencode({
       QueryString           = each.value.sql
-      WorkGroup             = aws_athena_workgroup.maintenance[0].name
+      WorkGroup             = aws_athena_workgroup.scheduled[0].name
       QueryExecutionContext = { Database = local.glue_database }
     })
     retry_policy {

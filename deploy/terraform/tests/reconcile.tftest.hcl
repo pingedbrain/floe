@@ -70,6 +70,10 @@ run "on_by_default_and_invokes_the_ingest_lambda" {
         prefix        = "AWSLogs/"
         lookback_days = 2
         queue_url     = "https://sqs.us-east-2.amazonaws.com/123456789012/floe-ingest"
+        retry_failed = {
+          dlq_arn   = "arn:aws:sqs:us-east-2:123456789012:floe-ingest"
+          queue_arn = "arn:aws:sqs:us-east-2:123456789012:floe-ingest"
+        }
       }
     }
     error_message = "payload must ask for a reconcile of the source bucket into the ingest queue"
@@ -79,7 +83,7 @@ run "on_by_default_and_invokes_the_ingest_lambda" {
     error_message = "the scheduler role may invoke only the ingest Lambda"
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.lambda_errors[0].metric_name == "Errors" && aws_cloudwatch_metric_alarm.lambda_errors[0].dimensions.FunctionName == aws_lambda_function.ingest.function_name
+    condition     = aws_cloudwatch_metric_alarm.lambda_errors.metric_name == "Errors" && aws_cloudwatch_metric_alarm.lambda_errors.dimensions.FunctionName == aws_lambda_function.ingest.function_name
     error_message = "a failed run must raise an alarm"
   }
 }
@@ -122,12 +126,16 @@ run "off_removes_the_schedule_and_the_permissions" {
   }
 
   assert {
-    condition     = length(aws_scheduler_schedule.reconcile) == 0 && length(aws_iam_role.reconcile) == 0 && length(aws_cloudwatch_metric_alarm.lambda_errors) == 0 && output.source_bucket_list_policy_statement == null
+    condition     = length(aws_scheduler_schedule.reconcile) == 0 && length(aws_iam_role.reconcile) == 0 && output.source_bucket_list_policy_statement == null
     error_message = "nothing of reconcile may stay when it is off"
   }
   assert {
+    condition     = aws_cloudwatch_metric_alarm.lambda_errors.metric_name == "Errors"
+    error_message = "an ingest that crashes must raise an alarm without reconcile too"
+  }
+  assert {
     condition = alltrue([
-      for s in data.aws_iam_policy_document.lambda.statement : s.sid != "ListSource" && !contains(s.actions, "sqs:SendMessage") && !contains(s.actions, "dynamodb:BatchGetItem")
+      for s in data.aws_iam_policy_document.lambda.statement : s.sid != "ListSource" && !contains(s.actions, "sqs:SendMessage") && !contains(s.actions, "sqs:StartMessageMoveTask") && !contains(s.actions, "dynamodb:BatchGetItem")
     ])
     error_message = "no extra permission when reconcile is off"
   }

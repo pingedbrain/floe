@@ -3,6 +3,31 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Nothing fails in silence, and nothing in an event is dropped.
+
+### Added
+
+- **Failed files are tried again every day, until they are in the table.** The daily run moves them from the dead-letter queue back to the ingest queue. SQS used to delete them after 14 days, and the alarm went off as if they were fixed. The alarm now stays on while a file is still failing.
+- Alarms for a source that stops sending logs (`no_logs_alarm_enabled`), files that wait and nobody takes, a failed `VACUUM` or `OPTIMIZE`, and a daily job that cannot start.
+- `trail_multi_region` (off by default): the trail that floe creates covers every region and the global services, IAM included.
+- [docs/table.md](docs/table.md): every column, how to read `_floe_extra`, and what will not change. New tables have the property `floe.schema-version`.
+
+### Changed
+
+- **`_floe_extra` also has the unknown fields inside `userIdentity`, `tlsDetails` and `resources`**, each one where it was in the event: the IAM Identity Center user (`onBehalfOf`), `credentialId`, `sourceIdentity`, `ARNPrefix` and whatever AWS adds. They were dropped. Rows that are already in the table do not change.
+- The alarm on Lambda errors exists with `reconcile_enabled = false` too.
+- The scheduled Athena statements run in their own workgroup, `floe-maintenance-jobs`. `floe-maintenance` stays for your queries.
+
+### Fixed
+
+- A session `creationDate` in an odd format stopped the whole file. Now its column is NULL and the text is in `_floe_extra`.
+
+### Upgrade from 0.2
+
+Change `lambda_zip_path` to the new zip and run `terraform apply`. The table, the ledger and the queues stay. The daily schedules are created again in a group of their own. Files that failed more than 14 days ago are not in the dead-letter queue anymore: run `floe backfill` for those days.
+
 ## [0.2.2] - 2026-12-28
 
 ### Added

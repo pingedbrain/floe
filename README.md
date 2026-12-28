@@ -75,7 +75,9 @@ Design decisions and their reasons are in `docs/design.md`; compaction, which At
 `cloudtrail` in the Glue database you configure. Typed columns for the fields people filter on
 (`event_time`, `event_source`, `event_name`, `user_identity`, `error_code`, `read_only`, ...); request and
 response payloads stay as JSON strings. Hidden partitioning `day(event_time)` for tables created by this
-version. Each row also carries `_floe_source_key` (the S3 object it came from) and `_floe_ingested_at`.
+version. Each row also carries `_floe_source_key` (the S3 object it came from), `_floe_ingested_at`, and
+`_floe_extra` with every field of the event that has no column. All the columns, and what will not change in
+them, are in [`docs/table.md`](docs/table.md).
 
 ## Install without compiling
 
@@ -121,8 +123,10 @@ terraform apply
 - **Set `alarm_sns_topic_arn` if you want to hear about failures.** Without it the alarms change state in
   CloudWatch and tell nobody.
 - `create_trail` makes one trail for the management events of that region, into the bucket floe creates.
-  Outside us-east-1 it does not get most IAM events: AWS records them there. For those, use
-  a trail of your own for all regions and [an existing bucket](#existing-bucket).
+  Outside us-east-1 it does not get most IAM events: AWS records them there. **Add `trail_multi_region = true`
+  for every region and the global services.** It is off by default because it can cost money: the first copy of
+  the management events is free, and AWS charges $2 per 100,000 events for another one if the account already has
+  a trail.
 - Every variable, and how to remove it all, are in
   [`deploy/terraform/README.md`](deploy/terraform/README.md).
 
@@ -155,12 +159,23 @@ the ledger, and queues the ones that have no entry (`reconcile_enabled`, on by d
 by hand: an object missed today is in the table after the next run.
 
 - Objects under an hour old wait for the next run.
-- Objects that failed (a pending ledger entry) are counted and not sent again: they are in the DLQ or in
-  flight.
 - A run that cannot check the whole window fails, and the `ingest-errors` alarm fires. The counts are in
   the log: `ReconcileListed`, `ReconcileMissing`, `ReconcilePending` and others.
 - It is not a backfill: anything missed before the window needs
   [`floe backfill`](#backfill-objects-that-already-exist).
+
+### When something fails
+
+Set `alarm_sns_topic_arn` and floe tells you. Each alarm says what to look at, and notifies again when it is over.
+
+| Alarm | What happened |
+|---|---|
+| `floe-ingest-dlq-not-empty` | A file failed five times. floe tries it again every day, for as long as it takes, and the alarm stays on until it is in the table. |
+| `floe-no-logs` | Almost no files in 24 hours: the trail was stopped, or the bucket's events do not arrive (`no_logs_alarm_enabled`). |
+| `floe-ingest-stuck` | Files wait and the Lambda does not take them. |
+| `floe-ingest-errors` | The Lambda crashed, or the daily check could not finish. |
+| `floe-maintenance-failed-ddl`, `-dml` | `VACUUM` or `OPTIMIZE` failed. No event is lost, but cost grows. |
+| `floe-schedule-failed` | A daily job could not start. |
 
 ### Existing bucket
 
@@ -283,8 +298,8 @@ us-east-2 list prices, 512 MB, before storage, Athena, CloudWatch Logs and free 
   metric per month after the account's first 10, and floe emits at least 7. The same values are always
   in the log as JSON lines. The DLQ alarm does not need them.
 - The daily check for missed objects (`reconcile_enabled`, on) adds less than $0.01 per month at 288
-  objects a day and about $0.21 at 28,800 (computed, not measured), plus $0.10 for its alarm after the
-  account's first 10.
+  objects a day and about $0.21 at 28,800 (computed, not measured).
+- The 7 alarms cost $0.70 per month in total if the account already uses its 10 free ones.
 - `backfill_enabled` (off) adds about $0.11 per month of idle polling beyond the SQS free tier.
 
 ### Configure it to pay less
@@ -341,9 +356,10 @@ every push and pull request.
 ## Limits
 
 - One file can unzip to about 117 MB of JSON with the default 512 MB of Lambda memory. A larger one fails
-  alone, goes to the dead-letter queue and says so in the log. Raise `lambda_memory_mb` and redrive it.
+  alone, goes to the dead-letter queue and says so in the log. Raise `lambda_memory_mb` and floe ingests it with
+  the next daily retry.
 - A column that floe writes cannot be removed or renamed in the table: files fail until it is back. You can
-  add columns of your own; floe leaves them NULL.
+  add columns of your own; floe leaves them NULL. See [`docs/table.md`](docs/table.md).
 - Pre-release. Nothing is in production; the table format and config may still change.
 - **Tested in AWS (one ephemeral run, 2026-12-19, synthetic data, destroyed afterwards):** an existing source bucket with a customer KMS key and an existing queue notification; `eventbridge` mode (notification kept), `sns` mode (with the rule change in [`deploy/terraform/README.md`](deploy/terraform/README.md)), switching back to `eventbridge`, KMS (failure without the grant, recovery by redrive), `floe backfill` (dry-run, range filter, GLACIER skip, real send, repeat run adds 0 rows), `OPTIMIZE` followed by replay, and the overwrite-then-redrive case. Numbers are in [CHANGELOG](CHANGELOG.md). **Tested locally only** (RustFS, the iceberg REST catalog, and `terraform test` with a mocked provider): the EventBridge and S3 key handling at unit level, the source modes at plan time, the ledger key, and the release workflow's YAML. Not run in AWS in 0.2.0: the `moved` block against an upgraded state, cross-account access, the `s3` source mode, the release workflow itself, and the DLQ alarm in this run.
 - Ledger key upgrade: entries written by 0.1.0 use the old key (sequencer). Replaying or backfilling an object that 0.1.0 ingested adds its rows again **unless `full_duplicate_check = true`**. The same goes for a lost or recreated ledger table. By default a commit looks for its files only in commits made since the batch started, because an object without a ledger entry has no earlier attempt. The full check compares with every manifest of the table, so its cost grows with the number of commits: turn it on for the replay, then off. It also looks for the rows of each object by their source key, so it works after `OPTIMIZE` rewrote the file (tested locally). The objects that the daily reconcile sends do not need the option: they are always looked up in the whole table first. See [CHANGELOG](CHANGELOG.md).

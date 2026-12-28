@@ -19,6 +19,7 @@ Resource names use the `name_prefix` variable (default `floe-`). The Glue databa
 cd deploy/terraform
 eval "$(aws configure export-credentials --profile my-profile --format env)"
 echo 'create_trail = true' >> terraform.tfvars   # without it: no CloudTrail trail, bucket and queue only
+# echo 'trail_multi_region = true' >> terraform.tfvars   # every region and the global services (IAM)
 terraform init
 terraform apply
 ```
@@ -62,17 +63,17 @@ Off by default. With `backfill_enabled = true` the module creates a second queue
 
 ## Reconcile (daily, `reconcile_enabled`, on by default)
 
-EventBridge Scheduler invokes the ingest Lambda once a day. It lists the delivery-date folders of the last `reconcile_lookback_days` (2) and today, looks each object up in the ledger, and sends the ones without an entry to the ingest queue. See the root README for what it counts and skips.
+EventBridge Scheduler invokes the ingest Lambda once a day. It lists the delivery-date folders of the last `reconcile_lookback_days` (2) and today, looks each object up in the ledger, and sends the ones without an entry to the ingest queue. It also starts moving the messages of the DLQ back to the ingest queue. See the root README for what it counts and skips.
 
 | Variable | Default | |
 |---|---|---|
-| `reconcile_enabled` | `true` | `false` removes the schedule, its role, the alarm and the extra permissions. |
+| `reconcile_enabled` | `true` | `false` removes the schedule, its role and the extra permissions. Failed files are not tried again. |
 | `reconcile_schedule` | `cron(0 5 * * ? *)` | UTC. |
 | `reconcile_lookback_days` | `2` | Keep it at least as long as the time between two runs. |
 
-- **Permissions it adds to the Lambda:** `s3:ListBucket` on the source bucket for `source_prefix`, `dynamodb:BatchGetItem` on the ledger, `sqs:SendMessage` to the ingest queue. The scheduler role can only invoke this Lambda.
+- **Permissions it adds to the Lambda:** `s3:ListBucket` on the source bucket for `source_prefix`, `dynamodb:BatchGetItem` on the ledger, `sqs:SendMessage` to the ingest queue, and what SQS asks for to move messages out of the DLQ (`sqs:StartMessageMoveTask`, `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes`). The scheduler role can only invoke this Lambda.
 - **First run on an existing bucket:** objects of the last two days from before the install have no ledger entry, so they are ingested.
-- **Failures:** a listing, ledger or queue error, or a window too large for the Lambda timeout, fails the invocation. Lambda retries it twice. `aws_cloudwatch_metric_alarm.lambda_errors` (`<prefix>ingest-errors`) fires on any failed invocation of the function and uses `alarm_sns_topic_arn`. For a window that is too large, raise `lambda_timeout_s` (at most 900) or lower `reconcile_lookback_days`.
+- **Failures:** a listing, retry, ledger or queue error, or a window too large for the Lambda timeout, fails the invocation. Lambda retries it twice. `aws_cloudwatch_metric_alarm.lambda_errors` (`<prefix>ingest-errors`) fires on any failed invocation of the function and uses `alarm_sns_topic_arn`. For a window that is too large, raise `lambda_timeout_s` (at most 900) or lower `reconcile_lookback_days`.
 - **Upgrade from 0.1.0, or a lost ledger:** the window's objects have no entry, so they are all sent. The Lambda looks for them in the table first, by file name and then by the source key of the rows, so they are recorded and not ingested again.
 - Run it now: `aws scheduler get-schedule --name floe-reconcile --query Target.Input --output text > req.json`, then `aws lambda invoke --function-name floe-ingest --cli-binary-format raw-in-base64-out --payload file://req.json out.json`.
 
@@ -86,13 +87,25 @@ EventBridge Scheduler invokes the ingest Lambda once a day. It lists the deliver
 | `custom_metrics_enabled` | `false` | To chart or alarm on floe's counters. CloudWatch charges $0.30 per metric per month after the first 10 in the account, and floe emits at least 7 (one per metric name and reason, with reconcile on). Off, the same values are in the log group as JSON lines, for example `{"BatchCommitMs":42.0,"reason":"batch"}`, and Logs Insights can query them. |
 | `full_duplicate_check` | `false` | While objects that are already in the table may come back without a ledger entry: redriving or backfilling objects that floe 0.1.0 ingested, or after the ledger table was lost or recreated. Without it those objects are ingested twice. It reads every manifest of the table on each commit, and looks for the source keys in the data files of those days, so turn it off afterwards. |
 
-## Alarm on the DLQ
+## Alarms
 
-`aws_cloudwatch_metric_alarm.dlq_not_empty` uses SQS's own metrics (not `custom_metrics_enabled`) and fires when the DLQ holds one or more messages (`ApproximateNumberOfMessagesVisible > 0`, one 5-minute period). Each DLQ message is an S3 object that failed five receives. Set `alarm_sns_topic_arn` to an SNS topic to get a notification; leave it null and the alarm only changes state.
+All of them use metrics that AWS publishes by itself (not `custom_metrics_enabled`) and notify `alarm_sns_topic_arn` when they start and when they end. Leave it null and they only change state. The list is in the root README, "When something fails".
 
-## Redrive (after the cause is fixed)
+- `no-logs` looks at the last 24 hours and starts with messages in at most 2 of them. In 199 hours of a real account, every hour had at least 5. The daily check sends the files that were not notified all at once, so without notifications there is one hour with messages, and the alarm starts. Turn it off (`no_logs_alarm_enabled = false`) if days without logs are normal in your source.
+- The maintenance alarms look at the workgroup `<prefix>maintenance-jobs`, where only the scheduled statements run. Use `<prefix>maintenance` for your own queries.
+- The alarms of the daily jobs stay on for 26 hours after a failure, until the next run had its chance.
 
-Move the failed messages back to the ingest queue:
+### Failed files
+
+`aws_cloudwatch_metric_alarm.dlq_not_empty` fires when the DLQ holds one or more messages. Each one is an S3 object that failed five receives, and the Lambda's log says why.
+
+Every day the reconcile run moves them back to the ingest queue, 10 per second, and they get five more receives. The ones that fail return to the DLQ, with 14 new days there. So there is nothing to do by hand after you fix the cause, and a file waits for as long as you need. The DLQ is empty during the retry, so the alarm looks back for longer than a retry takes (5 receives × the visibility timeout + 30 minutes: 3 h 15 min with the defaults). That is also how long it takes to end after the last file is in.
+
+A file that can never be ingested, for example a corrupt one, keeps the alarm on. To give up on it, delete its message from the DLQ.
+
+## Redrive now
+
+To not wait for the daily run:
 
 ```bash
 DLQ_ARN=$(aws sqs get-queue-attributes --queue-url "$(terraform output -raw dlq_url)" --attribute-names QueueArn --query Attributes.QueueArn --output text)
@@ -105,7 +118,7 @@ Redriven objects go through the same ledger, so objects already committed are sk
 
 **Overwrite then redrive: fixed, and re-run in AWS on 2026-12-19.** Found in the ephemeral run: the ledger key was built from the S3 sequencer, so the old message and the overwrite had different entries, and the Parquet name includes the notified ETag. Before the fix, overwriting a failed key with a valid object and then redriving the original message ingested the content twice, because the GET read the new content. Now the object GET is conditional: `If-Match` with the notified ETag (quoted, as HTTP requires; no condition when the ETag is empty). If the key was overwritten, the GET returns 412, the old message is acked as `superseded` (no data file, no commit, counted under `DuplicateObjects` with reason `superseded`), and the overwrite's own notification ingests the new content. Other GET errors still fail and are retried as before. Details in the Limits section of the root README.
 
-Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK` about 5 minutes after the DLQ is empty.
+Verified in the ephemeral run: an invalid `.json.gz` fails with `gzip: invalid gzip header`, lands in the DLQ after `maxReceiveCount` receives, the alarm goes to `ALARM` (datapoint `Maximum > 0`), and returns to `OK`.
 
 ## Maintenance (`maintenance_enabled`, on by default)
 
@@ -117,7 +130,7 @@ On by default: without it a table keeps one small file per object and one more `
 | `vacuum` | daily 03:30 | `VACUUM floe.cloudtrail` (expires snapshots older than the retention, removes orphan files) |
 | `optimize` | daily 04:00 | `OPTIMIZE floe.cloudtrail REWRITE DATA USING BIN_PACK` |
 
-Keep `snapshot_retention_s` longer than you may take to redrive the DLQ: a retry looks for its earlier commit in the snapshots from before each `OPTIMIZE`, and `VACUUM` deletes them after the retention.
+Keep `snapshot_retention_s` longer than a day, the time between two retries of a failed file: a retry looks for its earlier commit in the snapshots from before each `OPTIMIZE`, and `VACUUM` deletes them after the retention.
 
 Variables: `snapshot_retention_s` (default 432000 = 5 days), `retention_schedule`, `vacuum_schedule`, `optimize_schedule`. The scheduler role can only start queries on the maintenance workgroup and touch the table, the warehouse prefix and `athena-results/`.
 

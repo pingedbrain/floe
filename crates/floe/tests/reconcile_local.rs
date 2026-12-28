@@ -68,6 +68,7 @@ impl Bucket {
             prefix: prefix.into(),
             lookback_days: 2,
             queue_url: "test-double".into(),
+            retry_failed: None,
         }
     }
 

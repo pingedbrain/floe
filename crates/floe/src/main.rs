@@ -76,6 +76,14 @@ async fn invoke(
         client: aws_sdk_sqs::Client::new(&shared),
         url: req.queue_url.clone(),
     };
+    // First, and whatever happens to it the check still runs: neither may hide the other.
+    let retried = match &req.retry_failed {
+        Some(retry) => reconcile::retry_failed(&queue.client, retry).await,
+        None => Ok(()),
+    };
+    if let Err(e) = &retried {
+        eprintln!("reconcile: {e}");
+    }
     let counts = reconcile::run(
         &deps.s3,
         deps.ledger.as_ref(),
@@ -87,5 +95,6 @@ async fn invoke(
     )
     .await
     .inspect_err(|e| eprintln!("reconcile failed: {e}"))?;
+    retried?;
     Ok(serde_json::to_value(counts)?)
 }

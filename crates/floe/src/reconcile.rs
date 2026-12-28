@@ -4,10 +4,15 @@
 //! no alarm can see a message that never existed. A schedule invokes the same Lambda with
 //! `{"reconcile": {...}}`: it lists the bucket and looks every object up in the ledger. An object
 //! without an entry was never processed, so it goes to the ingest queue (docs/design.md 8.9).
+//!
+//! The same run puts the failed files, which wait in the dead-letter queue, back in the ingest queue. SQS
+//! would delete them there after 14 days, and with them the only sign that something is missing.
 use std::time::{Duration, SystemTime};
 
 use aws_lambda_events::event::sqs::SqsEvent;
 use aws_sdk_s3::Client as S3;
+use aws_sdk_sqs::error::DisplayErrorContext;
+use aws_sdk_sqs::operation::start_message_move_task::builders::StartMessageMoveTaskFluentBuilder;
 use chrono::{DateTime, Days, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +41,16 @@ pub struct Request {
     pub lookback_days: u32,
     /// The ingest queue.
     pub queue_url: String,
+    /// Absent in the payload of a stack from before 0.3: failed files are not retried then.
+    pub retry_failed: Option<RetryFailed>,
+}
+
+/// Move everything in the dead-letter queue back to the ingest queue.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryFailed {
+    pub dlq_arn: String,
+    pub queue_arn: String,
 }
 
 #[derive(Debug)]
@@ -61,7 +76,8 @@ pub struct Counts {
     pub recent: u64,
     /// GLACIER or DEEP_ARCHIVE: cannot be read, so not looked up.
     pub archived: u64,
-    /// Claimed and never completed: failed (see the DLQ) or still in flight. Not sent again.
+    /// Claimed and never completed: failed or still in flight. Not sent from here: their message is in
+    /// a queue, and `retry_failed` takes care of the ones in the DLQ.
     pub pending: u64,
     /// Without a ledger entry.
     pub missing: u64,
@@ -85,6 +101,33 @@ pub enum ReconcileError {
         "stopped before the Lambda timeout: {0} objects checked, window not finished. Raise lambda_timeout_s (at most 900) or lower reconcile_lookback_days"
     )]
     Time(u64),
+    #[error("could not put the failed files back in the ingest queue: {0}")]
+    Retry(String),
+}
+
+/// Messages per second out of the DLQ, so thousands of failed files do not delay the new ones.
+const RETRY_RATE: i32 = 10;
+
+fn retry_request(
+    sqs: &aws_sdk_sqs::Client,
+    retry: &RetryFailed,
+) -> StartMessageMoveTaskFluentBuilder {
+    sqs.start_message_move_task()
+        .source_arn(&retry.dlq_arn)
+        .destination_arn(&retry.queue_arn)
+        .max_number_of_messages_per_second(RETRY_RATE)
+}
+
+/// SQS moves the messages on its own after this returns. Each gets five more receives and, if it fails
+/// them all, 14 new days in the DLQ: a file stays there, and its alarm on, until it is ingested.
+pub async fn retry_failed(
+    sqs: &aws_sdk_sqs::Client,
+    retry: &RetryFailed,
+) -> Result<(), ReconcileError> {
+    let started = retry_request(sqs, retry).send().await;
+    started
+        .map(|_| ())
+        .map_err(|e| ReconcileError::Retry(DisplayErrorContext(e).to_string()))
 }
 
 /// Whether to look the object up in the ledger. Counts it either way.
@@ -288,6 +331,30 @@ mod tests {
             panic!("expected a reconcile request");
         };
         assert_eq!((r.bucket.as_str(), r.lookback_days), ("b", 2));
+        assert_eq!(
+            r.retry_failed, None,
+            "a payload from before 0.3 still works"
+        );
+    }
+
+    #[test]
+    fn failed_files_move_from_the_dlq_to_the_ingest_queue_without_a_rush() {
+        let payload = json!({"reconcile": {"bucket": "b", "prefix": "", "lookback_days": 2, "queue_url": "q",
+            "retry_failed": {"dlq_arn": "arn:dlq", "queue_arn": "arn:ingest"}}});
+        let Ok(Event::Reconcile(r)) = event(payload) else {
+            panic!("expected a reconcile request");
+        };
+        let config = aws_sdk_sqs::Config::builder()
+            .behavior_version(aws_sdk_sqs::config::BehaviorVersion::latest())
+            .region(aws_sdk_sqs::config::Region::new("us-east-1"))
+            .build();
+        let sqs = aws_sdk_sqs::Client::from_conf(config);
+        let input = retry_request(&sqs, &r.retry_failed.unwrap());
+        let input = input.as_input();
+        assert_eq!(input.get_source_arn().as_deref(), Some("arn:dlq"));
+        // Named, and not each message's own source queue: that may be a backfill queue that is gone.
+        assert_eq!(input.get_destination_arn().as_deref(), Some("arn:ingest"));
+        assert_eq!(input.get_max_number_of_messages_per_second(), &Some(10));
     }
 
     #[test]

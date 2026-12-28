@@ -11,12 +11,22 @@ variable "name_prefix" {
 }
 
 variable "create_trail" {
-  description = "Create a single-region CloudTrail trail (management events) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails. Needs a bucket floe creates (source_bucket = null)."
+  description = "Create a CloudTrail trail (management events, one region unless trail_multi_region) that writes to the logs bucket. Off by default: an account can only hold a limited number of trails. Needs a bucket floe creates (source_bucket = null)."
   type        = bool
   default     = false
   validation {
     condition     = !var.create_trail || var.source_bucket == null
     error_message = "create_trail needs the bucket floe creates: unset source_bucket, or point your own trail at it."
+  }
+}
+
+variable "trail_multi_region" {
+  description = "Make the trail of create_trail record every region and the global services. Off by default: it brings more files, and AWS charges $2 per 100,000 management events if the account already has a trail. Without it, outside us-east-1 the trail does not get IAM events, most console logins and other events that AWS records there."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.trail_multi_region || var.create_trail
+    error_message = "trail_multi_region is about the trail that floe creates: set create_trail = true too."
   }
 }
 
@@ -89,9 +99,15 @@ variable "purpose_tag" {
 }
 
 variable "alarm_sns_topic_arn" {
-  description = "Optional SNS topic ARN for the DLQ alarm and the Lambda errors alarm. Null = the alarms exist, no action."
+  description = "Optional SNS topic ARN that every floe alarm notifies, when it starts and when it ends. Null = the alarms exist, no action."
   type        = string
   default     = null
+}
+
+variable "no_logs_alarm_enabled" {
+  description = "Alarm when almost no CloudTrail files arrive for a day. Turn it off if that is normal for the source, for example a trail of data events that are rare."
+  type        = bool
+  default     = true
 }
 
 variable "glue_database" {
@@ -113,7 +129,7 @@ variable "maintenance_enabled" {
 }
 
 variable "snapshot_retention_s" {
-  description = "vacuum_max_snapshot_age_seconds: snapshots older than this are expired by VACUUM. Athena default is 5 days. The duplicate check of a retry uses the snapshots from before each OPTIMIZE, so keep it longer than you may take to redrive the DLQ."
+  description = "vacuum_max_snapshot_age_seconds: snapshots older than this are expired by VACUUM. Athena default is 5 days. The duplicate check of a retry uses the snapshots from before each OPTIMIZE, so keep it longer than a day, the time between two retries of a failed file."
   type        = number
   default     = 432000
 }
@@ -199,7 +215,7 @@ variable "full_duplicate_check" {
 }
 
 variable "reconcile_enabled" {
-  description = "Once a day, look for CloudTrail objects that S3 never notified (no ledger entry) and queue them. Adds s3:ListBucket on source_prefix, dynamodb:BatchGetItem and sqs:SendMessage to the ingest queue for the Lambda, and an alarm on Lambda errors. The first run on an existing bucket also ingests the last reconcile_lookback_days from before the install. A bucket in another account must allow the listing (output source_bucket_list_policy_statement), or every run fails."
+  description = "Once a day, look for CloudTrail objects that S3 never notified (no ledger entry) and queue them, and try the failed ones in the DLQ again. Adds s3:ListBucket on source_prefix, dynamodb:BatchGetItem sqs:SendMessage to the ingest queue and moving messages out of the DLQ for the Lambda. The first run on an existing bucket also ingests the last reconcile_lookback_days from before the install. A bucket in another account must allow the listing (output source_bucket_list_policy_statement), or every run fails."
   type        = bool
   default     = true
 }
