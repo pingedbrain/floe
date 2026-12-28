@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>floe: AWS logs as an Apache Iceberg table</title>
+<meta name="description" content="floe turns the CloudTrail logs AWS leaves in S3 into one Apache Iceberg table in your own account. Open source, serverless, written in Rust.">
+<meta name="theme-color" content="#04222b">
+<meta property="og:type" content="website">
+<meta property="og:title" content="floe: AWS logs as an Apache Iceberg table">
+<meta property="og:description" content="Turns the CloudTrail logs AWS leaves in S3 into one table you can query with Athena, in your own account.">
+<meta property="og:url" content="https://lisandropintos.dev/floe/">
+<meta property="og:image" content="https://lisandropintos.dev/floe/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://lisandropintos.dev/floe/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400..700&family=IBM+Plex+Mono&display=swap">
+<style>
+:root { --night: #04222b; --sea: #0a4a57; --ice: #f4fafa; --mist: #b9d6d8; --sun: #ffb84d; --pad: clamp(1.25rem, 5vw, 5rem); color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; background: var(--night); }
+body { font: 400 1.125rem/1.55 "Familjen Grotesk", system-ui, sans-serif; color: var(--ice); }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--sun); outline-offset: 3px; }
+pre { font: .95rem/1.65 "IBM Plex Mono", ui-monospace, monospace; overflow-x: auto; }
+pre code { font: inherit; }
+h1, h2 { font-weight: 600; letter-spacing: -.045em; line-height: .92; text-wrap: balance; }
+.skip { position: absolute; left: -99rem; z-index: 3; }
+.skip:focus { left: 1rem; top: 1rem; background: var(--sun); color: var(--night); padding: .5rem 1rem; }
+
+/* One scene, three moments. The scroll moves the camera. */
+.voyage { height: 420vh; position: relative; }
+.stage { position: sticky; top: 0; height: 100vh; height: 100svh; min-height: 34rem; overflow: hidden; background: var(--sea); }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+nav { position: absolute; z-index: 2; inset: 0 0 auto; display: flex; align-items: baseline; gap: 1.75rem; padding: 1.4rem var(--pad); }
+nav a { text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+nav .name { font-size: 1.7rem; font-weight: 700; letter-spacing: -.04em; margin-right: auto; }
+.moment { position: absolute; inset: clamp(5rem, 13vh, 8.5rem) var(--pad) auto; }
+.moment ~ .moment { opacity: 0; }
+.moment :is(h1, h2) { font-size: clamp(3.1rem, min(9.6vw, 16vh), 9.5rem); }
+.moment p { font-size: clamp(1.1rem, 1.6vw, 1.4rem); line-height: 1.4; max-width: 33rem; margin-top: 1.4rem; text-wrap: pretty; }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.75rem; margin-top: 1.6rem; }
+.main { display: inline-block; background: var(--sun); color: var(--night); font-weight: 600; text-decoration: none; padding: .75rem 1.5rem; border-radius: 3px; }
+.main:hover { background: #ffcb7a; }
+.moment pre { margin-top: 1.4rem; color: #e3f1f1; }
+.found { position: absolute; left: 0; top: 0; opacity: 0; color: var(--night); background: var(--sun); padding: .55rem .9rem; border-radius: 3px; line-height: 1.25; white-space: nowrap; pointer-events: none; }
+.found b { display: block; font-size: 1.35rem; letter-spacing: -.02em; }
+
+.facts { padding: clamp(5rem, 12vw, 10rem) var(--pad); display: grid; gap: clamp(3.5rem, 8vw, 7rem); }
+.facts div { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: 1.25rem clamp(2rem, 6vw, 6rem); align-items: end; }
+.facts h2 { font-size: clamp(2.6rem, 6.6vw, 6.2rem); }
+.facts p { color: var(--mist); max-width: 28rem; }
+.facts p a { color: var(--ice); }
+
+.install { background: var(--ice); color: var(--night); padding: clamp(6rem, 12vw, 10rem) var(--pad) clamp(4rem, 8vw, 7rem); clip-path: polygon(0 3.5rem, 13% 1.4rem, 29% 2.9rem, 47% .5rem, 62% 2.3rem, 81% 0, 100% 2.6rem, 100% 100%, 0 100%);
+  display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 2rem clamp(2rem, 6vw, 6rem); }
+.install h2 { font-size: clamp(2.6rem, 6.6vw, 6.2rem); }
+.install p { margin-top: 1.25rem; max-width: 26rem; }
+.box { position: relative; background: var(--night); color: #e3f1f1; border-radius: 3px; align-self: start; }
+.box pre { padding: 1.5rem 1.6rem; }
+.box button { position: absolute; top: .75rem; right: .75rem; font: 600 1rem "Familjen Grotesk", sans-serif; background: var(--sun); color: var(--night); border: 0; border-radius: 3px; padding: .4rem .85rem; cursor: pointer; }
+.install :focus-visible { outline-color: var(--sea); }
+footer { background: var(--ice); color: var(--night); display: flex; flex-wrap: wrap; gap: .5rem 2rem; padding: 0 var(--pad) 2rem; font-size: 1rem; }
+footer span { margin-right: auto; }
+
+@media (max-width: 52rem) {
+  .facts div, .install { grid-template-columns: minmax(0, 1fr); }
+  .moment pre { font-size: .8rem; }
+  .box pre { padding-top: 3.75rem; font-size: .82rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+<noscript><style>.voyage { height: auto; } .stage { position: relative; height: auto; } .moment { position: relative; padding-bottom: 5rem; inset: auto; margin: 6rem var(--pad) 0; } .moment ~ .moment { opacity: 1; } .found, .box button { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#install">Skip to install</a>
+<main>
+  <div class="voyage" id="voyage">
+    <div class="stage">
+      <canvas aria-hidden="true"></canvas>
+      <nav aria-label="Main">
+        <a class="name" href="./">floe</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/pingedbrain/floe">GitHub</a>
+      </nav>
+      <div class="moment">
+        <h1>Thousands of log files.</h1>
+        <p>AWS writes down everything that happens in your account, and leaves it in pieces.</p>
+        <div class="go"><a class="main" href="#install">Install floe</a></div>
+      </div>
+      <div class="moment">
+        <h2>One table.</h2>
+        <p>floe joins your CloudTrail logs in an Apache Iceberg table. In our eight-day test, 2,761 files and 104,795 events: none lost, none repeated.</p>
+      </div>
+      <div class="moment">
+        <h2>Ask it anything.</h2>
+<pre><code>SELECT user_identity.arn, event_time
+FROM   floe.cloudtrail
+WHERE  event_name = 'StopLogging'</code></pre>
+      </div>
+      <div class="found" id="found"><b>sam turned off the logs</b>Sunday, 14:03 (example)</div>
+    </div>
+  </div>
+
+  <section class="facts">
+    <div><h2>Nothing fails in silence.</h2><p>If a file cannot be read, floe tries it again every day, and an alarm stays on until it is in the table.</p></div>
+    <div><h2>It costs cents.</h2><p>USD 0.40 a month for 288 files a day, 8.79 for 28,800. Storage, queries and CloudWatch are apart. <a href="https://github.com/pingedbrain/floe/blob/main/docs/benchmark.md">See how we measured</a>.</p></div>
+    <div><h2>It stays yours.</h2><p>Your account, an open format, no servers. Read it with Athena, DuckDB, Trino or Spark, or start with the <a href="https://github.com/pingedbrain/floe/tree/main/examples/grafana">Grafana alerts</a>.</p></div>
+  </section>
+
+  <section class="install" id="install">
+    <div>
+      <h2>Install it.</h2>
+      <p>With Terraform and the GitHub CLI. In our tests, the first events were there in five to eight minutes.</p>
+      <p>This creates a new trail. Already have one? <a href="https://github.com/pingedbrain/floe#existing-bucket">Use its bucket</a>, or AWS charges for the second.</p>
+      <p>floe is a pre-release, and for now it only reads CloudTrail.</p>
+    </div>
+    <div class="box">
+<pre tabindex="0" aria-label="Install commands"><code id="cmd">git clone --branch v0.3.0 https://github.com/pingedbrain/floe
+cd floe/deploy/terraform
+gh release download v0.3.0 -R pingedbrain/floe -p '*lambda-arm64.zip'
+
+cat &gt; terraform.tfvars &lt;&lt;'END'
+region          = "us-east-2"
+create_trail    = true
+lambda_zip_path = "floe-v0.3.0-lambda-arm64.zip"
+END
+
+terraform init
+terraform apply</code></pre>
+      <button type="button" id="copy">Copy</button>
+    </div>
+  </section>
+</main>
+<footer>
+  <span>Open source, Apache 2.0</span>
+  <a href="https://github.com/pingedbrain/floe">GitHub</a>
+  <a href="https://crates.io/crates/floe">crates.io</a>
+  <a href="https://lisandropintos.dev/">Made by Lisandro Pintos</a>
+</footer>
+
+<script>
+// 2,761 pieces of ice, one per file of the eight-day test. Scrolling freezes them into one sheet.
+(() => {
+  const FILES = 2761, ROWS = 39, COLS = Math.ceil(FILES / ROWS), HIT = 41 * ROWS + 30;
+  const voyage = document.getElementById('voyage'), stage = voyage.firstElementChild, c = stage.querySelector('canvas'), g = c.getContext('2d');
+  const moments = [...stage.querySelectorAll('.moment')], found = document.getElementById('found');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v)), mix = (a, b, t) => a + (b - a) * t;
+  const ease = t => t * t * (3 - 2 * t), span = (v, a, b) => ease(clamp((v - a) / (b - a)));
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+  // Shared corners, moved a little: the pieces are uneven and still fit together.
+  const corner = [];
+  for (let r = 0; r <= ROWS; r++) for (let k = 0; k <= COLS; k++) corner.push([k - COLS / 2 + (rnd() - .5) * .6, r - ROWS / 2 + (rnd() - .5) * .6]);
+  const ice = Array.from({ length: FILES }, (_, i) => {
+    const k = Math.floor(i / ROWS), r = i % ROWS, a = r * (COLS + 1) + k;
+    const p = [corner[a], corner[a + 1], corner[a + COLS + 2], corner[a + COLS + 1]];
+    const cx = (p[0][0] + p[2][0]) / 2, cz = (p[0][1] + p[2][1]) / 2, far = rnd() ** 1.5;
+    return { p: p.map(([x, z]) => [(x - cx) * .95, (z - cz) * .95]), cx, cz, hit: i === HIT,
+      sz: -34 + far * 190, sx: (rnd() - .5) * (60 + far * 330), a: (rnd() - .5) * 6, size: .8 + rnd() * 1.3,
+      wave: rnd() * 6.3, hop: 1 + rnd() * 7, at: (k / COLS) * .5 + rnd() * .12, tone: rnd() * 4 | 0, y: 0, z: 0 };
+  });
+  const hit = ice[HIT]; // draw() sorts the list
+  // Tops and sides, fading into the light of the horizon.
+  const FOG = 24, haze = [226, 190, 146], tops = [[250, 253, 253], [232, 243, 244], [212, 231, 233], [190, 218, 221]], sides = [70, 135, 148];
+  const css = v => `rgb(${v.map(Math.round)})`, fade = (v, f) => css(v.map((n, i) => mix(n, haze[i], f / FOG * .8)));
+  const topInk = tops.map(v => Array.from({ length: FOG + 1 }, (_, f) => fade(v, f))), sideInk = Array.from({ length: FOG + 1 }, (_, f) => fade(sides, f));
+
+  let W, H, look = 0, lookTo = 0, p = 0;
+  function size() {
+    const d = Math.min(devicePixelRatio || 1, 1.75);
+    W = stage.clientWidth; H = stage.clientHeight; c.width = W * d; c.height = H * d; g.setTransform(d, 0, 0, d, 0, 0);
+  }
+  const progress = () => clamp(-voyage.getBoundingClientRect().top / (voyage.offsetHeight - H));
+
+  function draw(p, time) {
+    const join = clamp((p - .08) / .42), rise = span(p, .08, .5), near = span(p, .6, .85), tall = W < H;
+    // Camera: low over the water, then above the sheet, then close to one piece.
+    const f = H * .95;
+    const high = tall ? 92 : 50, back = tall ? -86 : -58;
+    const camY = mix(mix(5.5, high, rise), tall ? 19 : 12, near), camZ = mix(mix(-46, back, rise), hit.cz - (tall ? 17 : 12.5), near);
+    const camX = mix(0, hit.cx - (tall ? 0 : 3), near) + look * mix(3, 1.5, rise), tilt = mix(mix(.03, tall ? .8 : .69, rise), tall ? .82 : .72, near);
+    const cos = Math.cos(tilt), sin = Math.sin(tilt), midY = H * mix(mix(.62, .66, rise), tall ? .68 : .74, near);
+    const at = (x, y, z) => { const u = y - camY, v = z - camZ, d = v * cos - u * sin; return d < 1 ? null : [W / 2 + (x - camX) * f / d, midY - (u * cos + v * sin) * f / d, d]; };
+
+    // Sky, sun and water
+    const hy = midY - Math.tan(tilt) * f, sun = W * (tall ? .7 : .74) - look * 30;
+    g.fillStyle = '#0a4a57'; g.fillRect(0, 0, W, H);
+    if (hy > -20) {
+      let s = g.createLinearGradient(0, hy - H * .62, 0, hy);
+      s.addColorStop(0, '#04222b'); s.addColorStop(.55, '#0d4854'); s.addColorStop(.86, '#7d8f80'); s.addColorStop(1, '#f3bd78');
+      g.fillStyle = s; g.fillRect(0, 0, W, hy);
+      s = g.createRadialGradient(sun, hy, 0, sun, hy, H * .5);
+      s.addColorStop(0, 'rgba(255,226,170,.95)'); s.addColorStop(.09, 'rgba(255,190,96,.55)'); s.addColorStop(1, 'rgba(255,184,77,0)');
+      g.fillStyle = s; g.fillRect(0, 0, W, hy);
+    }
+    const w = g.createLinearGradient(0, hy, 0, hy + H * .75);
+    w.addColorStop(0, '#d9a66c'); w.addColorStop(.09, '#5f8580'); w.addColorStop(.35, '#0d4f5c'); w.addColorStop(1, '#052a34');
+    g.fillStyle = w; g.fillRect(0, Math.max(0, hy), W, H);
+    if (hy > -20) for (let i = 0; i < 46; i++) { // the sun on the water
+      const t = i / 46, y = hy + t * t * H * .4 + 2, r = (18 + t * 150) * (.55 + .45 * Math.sin(i * 2.4 + time * 1.3));
+      g.fillStyle = `rgba(255,206,130,${.5 * (1 - t)})`; g.fillRect(sun - r / 2 + Math.sin(i * 7) * 14 * t, y, r, 1 + t * 3);
+    }
+
+    for (const q of ice) {
+      const t = ease(clamp((join - q.at) / .38)), l = 1 - t;
+      q.t = t; q.x = mix(q.sx + Math.sin(time * .16 + q.wave) * 2.5, q.cx, t); q.z = mix(q.sz + Math.cos(time * .13 + q.wave) * 1.5, q.cz, t);
+      q.y = Math.sin(t * Math.PI) * q.hop + Math.sin(time * 1.1 + q.wave) * .09 * l + (q.hit ? near * 2.2 : 0);
+    }
+    ice.sort((a, b) => b.z - a.z || a.y - b.y);
+    for (const q of ice) {
+      const l = 1 - q.t, turn = q.a * l + Math.sin(time * .2 + q.wave) * .15 * l, co = Math.cos(turn), si = Math.sin(turn), k = mix(q.size, 1, q.t), thick = .34;
+      const up = [], down = []; let ok = true, out = 0;
+      for (const [u, v] of q.p) {
+        const x = q.x + (u * co - v * si) * k, z = q.z + (u * si + v * co) * k, a = at(x, q.y + thick, z), b = at(x, q.y - (q.hit ? .3 * near : 0), z);
+        if (!a || !b) { ok = false; break; }
+        if (a[0] < -20 || a[0] > W + 20 || a[1] > H + 40) out++;
+        up.push(a); down.push(b);
+      }
+      if (!ok || out === 4) continue;
+      const fog = Math.round(clamp((up[0][2] - 25) / 150) * (1 - rise) * FOG);
+      g.fillStyle = q.hit && near > .02 ? '#b26a10' : sideInk[fog]; g.beginPath();
+      for (let i = 0; i < 4; i++) { // only the sides that face the camera
+        const j = (i + 1) % 4; if (up[j][0] > up[i][0]) { g.moveTo(up[i][0], up[i][1]); g.lineTo(up[j][0], up[j][1]); g.lineTo(down[j][0], down[j][1]); g.lineTo(down[i][0], down[i][1]); }
+      }
+      g.fill();
+      g.fillStyle = topInk[q.tone][fog];
+      g.beginPath(); for (const v of up) g.lineTo(v[0], v[1]); g.fill();
+      if (q.hit && near > 0) { g.globalAlpha = near; g.fillStyle = '#ffb84d'; g.fill(); g.globalAlpha = 1; }
+    }
+
+    const tag = at(hit.cx, 2.6, hit.cz), shown = span(p, .8, .88);
+    found.style.opacity = shown;
+    if (tag) found.style.transform = `translate(${clamp(tag[0] + (tall ? -90 : 60), 12, W - found.offsetWidth - 12)}px, ${tag[1] - (tall ? 110 : 34)}px)`;
+    const see = [1 - span(p, .1, .2), span(p, .36, .48) * (1 - span(p, .6, .68)), span(p, .7, .8)];
+    moments.forEach((m, i) => { m.style.opacity = see[i]; m.style.pointerEvents = see[i] > .5 ? 'auto' : 'none'; m.style.transform = calm ? '' : `translateY(${(1 - see[i]) * (i ? 28 : -28)}px)`; });
+  }
+
+  let on = false, first;
+  function frame(now) {
+    if (!on) return;
+    first ??= now; const want = progress();
+    p = Math.abs(want - p) < .0004 ? want : mix(p, want, .14); look = mix(look, lookTo, .05);
+    draw(p, (now - first) / 1000); requestAnimationFrame(frame);
+  }
+  // Reduced motion: no drift, and the scene jumps between its three moments.
+  const jump = () => { const v = progress(); draw(v < .25 ? 0 : v < .65 ? .54 : 1, 0); };
+  size(); p = progress();
+  if (calm) { jump(); addEventListener('scroll', jump, { passive: true }); }
+  else {
+    new IntersectionObserver(([e]) => { const was = on; on = e.isIntersecting; if (on && !was) requestAnimationFrame(frame); }).observe(stage);
+    addEventListener('pointermove', e => { lookTo = e.clientX / W * 2 - 1; }, { passive: true });
+  }
+  addEventListener('resize', () => { size(); calm ? jump() : draw(p, 0); });
+  moments[0].addEventListener('focusin', () => { if (progress() > .1) scrollTo({ top: 0, behavior: 'instant' }); });
+})();
+document.getElementById('copy').addEventListener('click', async e => {
+  await navigator.clipboard.writeText(document.getElementById('cmd').textContent);
+  e.target.textContent = 'Copied';
+  setTimeout(() => e.target.textContent = 'Copy', 2000);
+});
+</script>
+</body>
+</html>
