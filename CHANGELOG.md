@@ -7,7 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `examples/grafana`: eleven detection rules, alerts and a dashboard on top of the table. floe itself does not change.
+- `examples/grafana`: eleven detection rules, alerts and a dashboard on top of the table. it needs no change in floe.
+- `SECURITY.md`, a weekly check of the dependencies for known vulnerabilities, Terraform tests in CI, and tests before every release.
+
+### Changed
+
+- floe no longer compiles an old TLS stack (rustls 0.21, h2 0.3) that came with `aws-sdk-sqs`. Nothing used it, but it had 7 known vulnerabilities and security scanners report it in 0.2.1.
 
 ## [0.2.1] - 2026-12-28
 
