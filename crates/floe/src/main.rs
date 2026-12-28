@@ -16,6 +16,7 @@ use lambda_runtime::{Error, LambdaEvent, run, service_fn};
 #[derive(Parser)]
 #[command(
     name = "floe",
+    version,
     about = "floe: CloudTrail logs in S3 to an Iceberg table"
 )]
 struct Cli {
@@ -32,8 +33,8 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    // The Lambda runtime passes no arguments. `floe backfill ...` is the CLI, same binary.
-    if std::env::args().nth(1).as_deref() == Some("backfill") {
+    // The Lambda runtime passes no arguments. With any, this is the CLI, same binary.
+    if std::env::args_os().len() > 1 {
         let Command::Backfill(args) = Cli::parse().command;
         let endpoint = std::env::var("FLOE_S3_ENDPOINT").ok();
         if let Err(e) = backfill::run(args, endpoint.as_deref()).await {

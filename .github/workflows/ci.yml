@@ -67,3 +67,14 @@ jobs:
           name: floe-lambda-arm64
           path: target/lambda/floe/bootstrap.zip
           if-no-files-found: error
+
+  cli-macos:
+    name: CLI macOS arm64
+    # Manual only: the same runner and build as release.yml, to know before a tag that they work.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.95
+      - run: cargo build --release --locked -p floe --bin floe
+      - run: target/release/floe --help
