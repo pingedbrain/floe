@@ -11,7 +11,7 @@ rust-version = "1.95"
 # Exact pins: iceberg 0.11.0 (crates.io) is the single source of iceberg types.
 # arrow/parquet must match what iceberg 0.11.0 uses (58.4.x).
 arrow-array = "=58.4.2"
-arrow-schema = "=58.4.2"
+arrow-schema = "=60.3.0"
 parquet = { version = "=58.4.2", features = ["zstd"] }
 iceberg = "=0.11.0"
 iceberg-catalog-rest = "=0.11.0"

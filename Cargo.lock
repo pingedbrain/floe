@@ -197,7 +197,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "chrono",
  "num-traits",
 ]
@@ -211,7 +211,7 @@ dependencies = [
  "ahash",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "chrono",
  "half",
  "hashbrown 0.17.2",
@@ -242,7 +242,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-ord",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
  "atoi",
  "base64 0.22.1",
@@ -260,7 +260,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e5e6926e8f3926795e49792034909be9e38cf16daf06e0754a598ddb65edf9"
 dependencies = [
  "arrow-buffer",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "half",
  "num-integer",
  "num-traits",
@@ -275,7 +275,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
  "flatbuffers",
 ]
@@ -289,7 +289,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
 ]
 
@@ -298,6 +298,12 @@ name = "arrow-schema"
 version = "58.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd1edbca9214bc91c150c064aeb19f1600f807bdf6a1f90202fc8ef2bff452a5"
+
+[[package]]
+name = "arrow-schema"
+version = "60.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b82b7b940f16b6ff80919f5c029847a4cb2b42fbceddf1cc121563e300509b63"
 
 [[package]]
 name = "arrow-select"
@@ -309,7 +315,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "num-traits",
 ]
 
@@ -322,7 +328,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
  "memchr",
  "num-traits",
@@ -1813,7 +1819,7 @@ version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",
- "arrow-schema",
+ "arrow-schema 60.3.0",
  "async-trait",
  "aws-config",
  "aws-sdk-dynamodb",
@@ -1847,7 +1853,7 @@ version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
- "arrow-schema",
+ "arrow-schema 60.3.0",
  "chrono",
  "flate2",
  "serde",
@@ -2290,7 +2296,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-cast",
  "arrow-ord",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
  "arrow-string",
  "as-any",
@@ -3316,7 +3322,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-ipc",
- "arrow-schema",
+ "arrow-schema 58.4.2",
  "arrow-select",
  "base64 0.22.1",
  "brotli",
