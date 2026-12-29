@@ -12,7 +12,7 @@ rust-version = "1.95"
 # arrow/parquet must match what iceberg 0.11.0 uses (58.4.x).
 arrow-array = "=58.4.2"
 arrow-schema = "=58.4.2"
-parquet = { version = "=58.4.2", features = ["zstd"] }
+parquet = { version = "=60.3.0", features = ["zstd"] }
 iceberg = "=0.11.0"
 iceberg-catalog-rest = "=0.11.0"
 iceberg-storage-opendal = { version = "=0.11.0", features = ["opendal-s3"] }
