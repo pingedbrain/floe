@@ -18,7 +18,7 @@ iceberg-catalog-rest = "=0.11.0"
 iceberg-storage-opendal = { version = "=0.11.0", features = ["opendal-s3"] }
 iceberg-catalog-glue = "=0.11.0"
 arrow-buffer = "=58.4.2"
-arrow-cast = "=58.4.2"
+arrow-cast = "=60.3.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
