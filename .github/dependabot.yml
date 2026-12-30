@@ -8,3 +8,7 @@ updates:
     directory: /
     schedule: { interval: monthly }
     groups: { crates: { patterns: ["*"], update-types: [minor, patch] } }
+    # They must be the version that iceberg uses. Change them together with iceberg.
+    ignore:
+      - { dependency-name: "arrow-*", update-types: ["version-update:semver-major"] }
+      - { dependency-name: parquet, update-types: ["version-update:semver-major"] }
