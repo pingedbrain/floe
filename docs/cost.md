@@ -78,3 +78,9 @@ compressed, and a few of about 5 MB). Full method, raw numbers and the cost tabl
 - **Correctness:** in every run since commits are batched, `count(*)` = `count(distinct event_id)` = the generator's total. The first 0.2.0 round: 6,100 of 6,100 objects committed exactly once, no partial objects, DLQ empty.
 - **How:** one Iceberg `fast_append` per SQS batch (up to 100 objects) and at most 2 concurrent writers. The first run, one commit per object with 10 writers, lost 181 of 1,000 objects to commit conflicts. Both rounds are in `docs/benchmark.md`.
 
+## VPC Flow Logs
+
+With large files floe costs almost nothing next to what AWS charges to deliver them. Three files with 176 MB of text took
+12.5 seconds of a 512 MB Lambda: about USD 0.0005 per GB of text, one run, without the requests, storage or queries. AWS
+charges USD 0.25 per GB for the first 10 TB a month that a flow log delivers to S3 (list price in us-east-2, 30 Dec 2026).
+A quiet network makes small files, and there the cost goes by the number of files, as above.
