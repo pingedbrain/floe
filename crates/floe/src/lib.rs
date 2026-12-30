@@ -278,7 +278,7 @@ mod config_tests {
 
     #[test]
     fn invalid_values_are_errors() {
-        assert!(cfg(&[("FLOE_SOURCE", "vpcflow")]).is_err());
+        assert!(cfg(&[("FLOE_SOURCE", "route53")]).is_err());
         assert!(cfg(&[("FLOE_CATALOG", "hive")]).is_err());
         assert!(cfg(&[("FLOE_LEDGER", "redis")]).is_err());
         assert!(cfg(&[("FLOE_FULL_DUPLICATE_CHECK", "yes")]).is_err());
