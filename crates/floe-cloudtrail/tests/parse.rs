@@ -4,6 +4,7 @@ use arrow_array::{Array, StringArray, cast::AsArray};
 use flate2::{Compression, write::GzEncoder};
 use floe_cloudtrail::{
     CoreError, RowContext, day_label, gunzip, parse_cloudtrail, parse_cloudtrail_by_day,
+    unzipped_size,
 };
 
 const THREE_RECORDS: &[u8] = include_bytes!("fixtures/three_records.json");
@@ -16,6 +17,10 @@ fn gz(bytes: &[u8]) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
+fn unzip(file: &[u8]) -> Result<Vec<u8>, CoreError> {
+    gunzip(file, unzipped_size(file))
+}
+
 fn ctx() -> RowContext {
     RowContext {
         source_key: "AWSLogs/123456789012/CloudTrail/us-east-1/2026/12/17/x.json.gz".into(),
@@ -25,7 +30,7 @@ fn ctx() -> RowContext {
 
 #[test]
 fn archivo_con_varios_records() {
-    let json = gunzip(&gz(THREE_RECORDS)).unwrap();
+    let json = unzip(&gz(THREE_RECORDS)).unwrap();
     let batch = parse_cloudtrail(&json, &ctx()).unwrap();
     assert_eq!(batch.num_rows(), 3);
     let ids = batch
@@ -47,21 +52,21 @@ fn archivo_con_varios_records() {
 
 #[test]
 fn records_vacio_es_valido() {
-    let json = gunzip(&gz(EMPTY_RECORDS)).unwrap();
+    let json = unzip(&gz(EMPTY_RECORDS)).unwrap();
     let batch = parse_cloudtrail(&json, &ctx()).unwrap();
     assert_eq!(batch.num_rows(), 0);
 }
 
 #[test]
 fn falta_la_clave_records_es_error_de_datos() {
-    let json = gunzip(&gz(NO_RECORDS_KEY)).unwrap();
+    let json = unzip(&gz(NO_RECORDS_KEY)).unwrap();
     let err = parse_cloudtrail(&json, &ctx()).unwrap_err();
     assert!(matches!(err, CoreError::MissingRecords), "got {err:?}");
 }
 
 #[test]
 fn entrada_corrupta_es_error_sin_panic() {
-    let err = gunzip(b"esto no es gzip").unwrap_err();
+    let err = unzip(b"esto no es gzip").unwrap_err();
     assert!(matches!(err, CoreError::Gzip(_)), "got {err:?}");
     let err = parse_cloudtrail(b"{no es json", &ctx()).unwrap_err();
     assert!(matches!(err, CoreError::Json(_)), "got {err:?}");
@@ -520,12 +525,25 @@ fn gunzip_never_gives_more_than_the_size_the_file_declares() {
     let end = bomb.len() - 4;
     bomb[end..].copy_from_slice(&100u32.to_le_bytes());
     // The decoder also sees the false size, but only after it has unzipped everything.
-    let err = gunzip(&bomb).unwrap_err().to_string();
+    let err = unzip(&bomb).unwrap_err().to_string();
     assert!(err.contains("holds more data"), "{err}");
 }
 
 #[test]
-fn several_gzip_files_in_one_are_an_error_and_not_half_the_data() {
-    let two = [gz(THREE_RECORDS), gz(EMPTY_RECORDS)].concat();
-    assert!(matches!(gunzip(&two), Err(CoreError::Gzip(_))));
+fn several_gzip_files_in_one_are_all_read() {
+    // How AWS writes the access logs of a load balancer.
+    let parts = [vec![b'a'; 70_000], b"b\n".to_vec(), vec![b'c'; 300]];
+    let file = parts.each_ref().map(|part| gz(part)).concat();
+    assert_eq!(unzipped_size(&file), 70_302);
+    assert_eq!(unzip(&file).unwrap(), parts.concat());
+
+    let cut = &file[..file.len() - 9];
+    assert!(matches!(unzip(cut), Err(CoreError::Gzip(_))));
+
+    // Two CloudTrail files in one are not JSON: an error, and not half the data.
+    let two = unzip(&[gz(THREE_RECORDS), gz(EMPTY_RECORDS)].concat()).unwrap();
+    assert!(matches!(
+        parse_cloudtrail(&two, &ctx()),
+        Err(CoreError::Json(_))
+    ));
 }

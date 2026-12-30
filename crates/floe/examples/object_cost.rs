@@ -3,7 +3,7 @@
 //! usage: object_cost FILE.json.gz [SECONDS]
 use std::time::{Duration, Instant};
 
-use floe_cloudtrail::{RowContext, gunzip, parse_cloudtrail_by_day};
+use floe_cloudtrail::{RowContext, gunzip, parse_cloudtrail_by_day, unzipped_size};
 use parquet::arrow::ArrowWriter;
 
 /// Median of as many runs as fit in `budget` (at least 3), in ms, and the last result.
@@ -34,7 +34,7 @@ fn main() {
         ingested_at_us: 1,
     };
 
-    let (gunzip_ms, json) = median(budget, || gunzip(&gz).unwrap());
+    let (gunzip_ms, json) = median(budget, || gunzip(&gz, unzipped_size(&gz)).unwrap());
     let (parse_ms, parts) = median(budget, || parse_cloudtrail_by_day(&json, &ctx).unwrap());
     let rows: usize = parts.iter().map(|(_, b)| b.num_rows()).sum();
     println!(

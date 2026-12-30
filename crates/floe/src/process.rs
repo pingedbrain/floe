@@ -276,16 +276,16 @@ pub async fn prepare_object(
         }
     };
 
-    let Some(body) = fetch(deps, bucket, key, etag).await? else {
+    let Some((body, size)) = fetch(deps, bucket, key, etag).await? else {
         // The entry stays pending: content that goes back to this ETag (A -> B -> A) has its own
         // notification, and completing this one here would make that notification a duplicate and
         // drop the final A.
         return Ok(Prepared::Done(Outcome::Duplicate(DupReason::Superseded)));
     };
 
-    let permits = deps.memory.acquire_many(unzipped_kb(deps.source, &body));
+    let permits = deps.memory.acquire_many(kb(size));
     let _permit = permits.await.expect("the semaphore is never closed");
-    let parts = parse(deps.source, layout, &body, key, ingested_at_us)?;
+    let parts = parse(deps.source, layout, &body, size, key, ingested_at_us)?;
     let rows = row_count(&parts);
     if rows == 0 {
         deps.ledger.complete(&pk).await?;
@@ -364,25 +364,23 @@ pub async fn prepare_merged(
     let mut read = Vec::with_capacity(merged.len());
     for ((i, ingested_at_us), body) in merged.into_iter().zip(bodies) {
         let superseded = ProcessError::NotMerged("an object was overwritten");
-        read.push((i, ingested_at_us, body?.ok_or(superseded)?));
+        let (body, size) = body?.ok_or(superseded)?;
+        read.push((i, ingested_at_us, body, size));
     }
 
-    let kb: u64 = read
-        .iter()
-        .map(|(_, _, b)| unzipped_kb(deps.source, b) as u64)
-        .sum();
-    if kb > deps.memory_permits as u64 {
+    let total: u64 = read.iter().map(|(.., size)| kb(*size) as u64).sum();
+    if total > deps.memory_permits as u64 {
         return Err(ProcessError::NotMerged(
             "together they do not fit in memory",
         ));
     }
-    let permits = deps.memory.acquire_many(kb as u32);
+    let permits = deps.memory.acquire_many(total as u32);
     let _permit = permits.await.expect("the semaphore is never closed");
     let mut set = FileSet::default();
     let mut all = Vec::new();
-    for (i, ingested_at_us, body) in read {
+    for (i, ingested_at_us, body, size) in read {
         let o = objects[i];
-        let parts = parse(deps.source, layout, &body, &o.key, ingested_at_us)?;
+        let parts = parse(deps.source, layout, &body, size, &o.key, ingested_at_us)?;
         if row_count(&parts) == 0 {
             deps.ledger.complete(&pk(o)).await?;
             members[i] = Member::Done(Outcome::Ingested { rows: 0 });
@@ -402,14 +400,14 @@ fn data_path(name: &str) -> String {
     format!("data/{name}")
 }
 
-/// The object's bytes, or None when the notified version was overwritten (412). One that does not fit
+/// The object's bytes and their size unzipped, or None when the notified version was overwritten (412). One that does not fit
 /// in the memory budget is an error: running out of memory would fail its whole batch with it.
 async fn fetch(
     deps: &Deps,
     bucket: &str,
     key: &str,
     etag: &str,
-) -> Result<Option<impl Deref<Target = [u8]>>, ProcessError> {
+) -> Result<Option<(impl Deref<Target = [u8]>, usize)>, ProcessError> {
     let mut get = deps.s3.get_object().bucket(bucket).key(key);
     // Notifications carry the ETag unquoted; If-Match needs the quoted form. Empty: no condition.
     if !etag.is_empty() {
@@ -429,15 +427,15 @@ async fn fetch(
     let body = object.body.collect().await;
     let body = body.map_err(|e| ProcessError::S3(e.to_string()))?;
     let body = body.into_bytes();
-    fits(unzipped_kb(deps.source, &body) as u64)?;
-    Ok(Some(body))
-}
-
-fn unzipped_kb(source: Source, body: &[u8]) -> u32 {
-    let size = match source.is_gzip() {
-        true => unzipped_size(body),
+    let size = match deps.source.is_gzip() {
+        true => unzipped_size(&body),
         false => body.len(),
     };
+    fits(kb(size) as u64)?;
+    Ok(Some((body, size)))
+}
+
+fn kb(size: usize) -> u32 {
     (size / 1024).max(1) as u32
 }
 
@@ -446,11 +444,12 @@ fn parse(
     source: Source,
     layout: Layout,
     body: &[u8],
+    size: usize,
     key: &str,
     ingested_at_us: i64,
 ) -> Result<Vec<(i32, RecordBatch)>, floe_cloudtrail::CoreError> {
     let file = match source.is_gzip() {
-        true => Cow::Owned(gunzip(body)?),
+        true => Cow::Owned(gunzip(body, size)?),
         false => Cow::Borrowed(body),
     };
     let ctx = RowContext {

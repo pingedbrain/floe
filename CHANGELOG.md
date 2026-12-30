@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
 - **S3 server access logs** with a folder per day, with `log_source = "s3access"`. See [the guide](docs/guide.md#s3-access-logs) and [the columns](docs/table.md#s3-access-logs).
 - `floe backfill --source` takes the new sources too.
 
+### Fixed
+
+- A log file that is several gzip files in a row is read whole. It was an error, and AWS writes the access logs of a load balancer that way.
+
 ## [0.4.0] - 2026-12-28
 
 A second source: GuardDuty findings, next to CloudTrail.

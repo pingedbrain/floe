@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 use serde::de::Visitor;
@@ -26,17 +26,47 @@ pub struct RowContext {
     pub ingested_at_us: i64,
 }
 
-/// Size of the unzipped data, from the last 4 bytes of the gzip file. Only a hint (the file may be
-/// corrupt), so it is capped at the best ratio gzip can reach.
+/// How a gzip file starts.
+const GZIP: [u8; 3] = [0x1f, 0x8b, 8];
+
+/// Size of the unzipped data, to know the memory that `gunzip` takes.
+///
+/// The last 4 bytes of a gzip file have it. But a file can be several gzip files in a row, as the access
+/// logs of a load balancer are, and those bytes are only about the last one. Then it is unzipped to count,
+/// without keeping it.
+///
+/// Only a hint, because the file may be corrupt: `gunzip` is told not to go over it.
 pub fn unzipped_size(gz: &[u8]) -> usize {
+    // These bytes can also be there by chance, and then counting gives the same size.
+    let several = gz.windows(GZIP.len()).skip(1).any(|bytes| bytes == GZIP);
+    if several {
+        let mut unzipped = MultiGzDecoder::new(gz).take(u32::MAX.into());
+        let mut count = Count(0);
+        // What is wrong with the file is for `gunzip` to say.
+        let _ = std::io::copy(&mut unzipped, &mut count);
+        return count.0;
+    }
     let size = gz.last_chunk().map_or(0, |b| u32::from_le_bytes(*b));
+    // The best ratio that gzip can reach.
     (size as usize).min(gz.len().saturating_mul(1032))
 }
 
-/// Never gives more than `unzipped_size`, so a caller that checked it knows the memory this takes. A
-/// file that holds more has a false size, or is several gzip files in one, and is an error.
-pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
-    let size = unzipped_size(bytes);
+struct Count(usize);
+
+impl Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Never gives more than `size`, which comes from `unzipped_size`: the caller knows the memory this
+/// takes. A file that holds more has a false size, and is an error.
+pub fn gunzip(bytes: &[u8], size: usize) -> Result<Vec<u8>, CoreError> {
     // With some room to spare: `read_to_end` grows a full buffer before it sees the end.
     let mut out = Vec::with_capacity(size + 32);
     MultiGzDecoder::new(bytes)
