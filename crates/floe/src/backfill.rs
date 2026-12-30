@@ -508,6 +508,18 @@ pub async fn region_folders(
     Ok(folders)
 }
 
+/// `<account>/<region>/<bucket>/`. Other logs in the bucket have a name in the place of the account or the
+/// region: `<account>/CloudTrail/<region>/`.
+fn is_s3_access_folder(folder: &str) -> bool {
+    let mut names = folder.trim_end_matches('/').rsplit('/').skip(1);
+    let region = names.next().unwrap_or_default();
+    let account = names.next().unwrap_or_default();
+    region.contains('-')
+        && region.ends_with(|c: char| c.is_ascii_digit())
+        && account.len() == 12
+        && account.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The folders of S3 access logs that hold the days: `<prefix><account>/<region>/<bucket>/`. The prefix can
 /// also be one of these folders.
 pub async fn s3_access_folders(
@@ -528,7 +540,9 @@ pub async fn s3_access_folders(
         for folder in level {
             let children = list_prefixes(s3, bucket, &folder, scan).await?;
             if children.iter().any(is_year) {
-                found.push(folder);
+                if is_s3_access_folder(&folder) {
+                    found.push(folder);
+                }
             } else {
                 below.extend(children);
             }
@@ -751,6 +765,20 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn s3_access_folders_are_told_from_the_ones_of_other_logs() {
+        for (folder, is) in [
+            ("AWSLogs/123456789012/us-east-1/web/", true),
+            ("123456789012/us-gov-west-1/2026/", true),
+            ("AWSLogs/123456789012/CloudTrail/us-east-1/", false),
+            ("AWSLogs/123456789012/CloudTrail-Digest/us-east-1/", false),
+            ("AWSLogs/123456789012/WAFLogs/us-east-1/acl/", false),
+            ("AWSLogs/", false),
+        ] {
+            assert_eq!(is_s3_access_folder(folder), is, "{folder}");
+        }
     }
 
     #[test]
