@@ -241,6 +241,66 @@ resource "aws_guardduty_publishing_destination" "this" {
   depends_on = [aws_s3_bucket_policy.guardduty, aws_s3_bucket_notification.source]
 }
 
+# ---------------------------------------------------------------- VPC Flow Logs
+
+locals {
+  create_flow_logs = length(var.flow_log_vpc_ids) > 0
+  # Every field that has a column in the table.
+  flow_log_fields = [
+    "version", "account-id", "interface-id", "srcaddr", "dstaddr", "srcport",
+    "dstport", "protocol", "packets", "bytes", "start", "end",
+    "action", "log-status", "vpc-id", "subnet-id", "instance-id", "tcp-flags",
+    "type", "pkt-srcaddr", "pkt-dstaddr", "region", "az-id", "sublocation-type",
+    "sublocation-id", "pkt-src-aws-service", "pkt-dst-aws-service", "flow-direction", "traffic-path", "reject-reason",
+  ]
+}
+
+data "aws_iam_policy_document" "flow_logs_bucket" {
+  count = local.create_flow_logs ? 1 : 0
+
+  dynamic "statement" {
+    for_each = {
+      "s3:GetBucketAcl" = aws_s3_bucket.logs[0].arn
+      "s3:PutObject"    = "${aws_s3_bucket.logs[0].arn}/AWSLogs/${local.account_id}/*"
+    }
+    content {
+      actions   = [statement.key]
+      resources = [statement.value]
+      principals {
+        type        = "Service"
+        identifiers = ["delivery.logs.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceAccount"
+        values   = [local.account_id]
+      }
+      condition {
+        test     = "ArnLike"
+        variable = "aws:SourceArn"
+        values   = ["arn:${local.partition}:logs:${var.region}:${local.account_id}:*"]
+      }
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "flow_logs" {
+  count  = local.create_flow_logs ? 1 : 0
+  bucket = aws_s3_bucket.logs[0].id
+  policy = data.aws_iam_policy_document.flow_logs_bucket[0].json
+}
+
+resource "aws_flow_log" "this" {
+  for_each             = var.flow_log_vpc_ids
+  vpc_id               = each.value
+  traffic_type         = "ALL"
+  log_destination_type = "s3"
+  log_destination      = aws_s3_bucket.logs[0].arn
+  log_format           = join(" ", [for f in local.flow_log_fields : format("$%s", "{${f}}")])
+  # The queue hears about the first file too.
+  depends_on = [aws_s3_bucket_policy.flow_logs, aws_s3_bucket_notification.source]
+}
+
 # ---------------------------------------------------------------- queue
 
 resource "aws_sqs_queue" "dlq" {
@@ -270,11 +330,12 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
 # No logs arrive: the trail was stopped, or the bucket's events no longer reach the queue. CloudTrail
 # delivers every few minutes, and floe's own activity makes events even in an idle account, though only in
 # the 3 or 4 hours when its daily jobs run. The daily reconcile also sends the files that were not
-# notified, all in the same hour. So: at most 2 hours with messages in the last 24.
+# notified, all in the same hour. So: at most 2 hours with messages in the last 24. A flow log delivers all
+# day while there is a network interface, used or not. A day without findings is normal: no alarm for it.
 resource "aws_cloudwatch_metric_alarm" "no_logs" {
-  count               = var.no_logs_alarm_enabled && var.log_source == "cloudtrail" ? 1 : 0
+  count               = var.no_logs_alarm_enabled && var.log_source != "guardduty" ? 1 : 0
   alarm_name          = "${var.name_prefix}no-logs"
-  alarm_description   = "floe got almost no CloudTrail files in the last 24 hours. Check that the trail is logging and that the bucket's object events reach the queue."
+  alarm_description   = "floe got almost no log files in the last 24 hours. Check that the trail or the flow log is on and that the bucket's object events reach the queue."
   namespace           = "AWS/SQS"
   metric_name         = "NumberOfMessagesSent"
   statistic           = "Sum"

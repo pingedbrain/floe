@@ -208,8 +208,9 @@ async fn region_folders(
         regions.extend(list_prefixes(s3, bucket, &trail, scan).await?);
     }
     if regions.is_empty() && !is_trail_bucket {
-        // GuardDuty makes its folder with the first finding, which can take months.
-        if source == Source::GuardDuty {
+        // The others make their folder with the first file. A first finding can take months, and a network
+        // without machines has no flows.
+        if source != Source::CloudTrail {
             eprintln!("no {folder} folders under s3://{bucket}/{prefix} yet");
             return Ok(regions);
         }

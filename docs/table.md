@@ -1,7 +1,7 @@
 # The tables
 
-What you can rely on when you query floe's tables or build on top of them. This is about `cloudtrail`; the table
-of GuardDuty findings has [its own section](#guardduty) and the same promises.
+What you can rely on when you query floe's tables or build on top of them. This is about `cloudtrail`.
+[GuardDuty findings](#guardduty) and [VPC Flow Logs](#vpc-flow-logs) have a section each, and the same promises.
 
 - **One row per CloudTrail event**, in the Iceberg table `cloudtrail` (setting `table_name`) of the Glue
   database `floe` (setting `glue_database`).
@@ -132,3 +132,54 @@ file. Only `id`, `event_time` and the first two `_floe_` columns are never NULL.
 
 The columns that come from inside `resource` and `service` are copies: the original is still there. Sample findings
 have `json_extract(service, '$.additionalInfo.sample')` = `true`.
+
+## VPC Flow Logs
+
+With `log_source = "vpcflow"`, the table is `vpcflow`. **A row is a flow log record**: the traffic between two
+addresses and ports, in one direction, through one network interface, during a minute or up to ten. A record has no
+id. Records that say `NODATA` (nothing happened) or `SKIPDATA` (AWS lost some) are rows too: filter with
+`log_status = 'OK'` when you count.
+
+Each flow log chooses its fields. A column is NULL when the flow log does not have that field, or when the file has a
+`-` for it. Fields that have no column, such as the ones of ECS and EKS, are in `_floe_extra` with their AWS name:
+`json_extract_scalar(_floe_extra, '$["ecs-service-name"]')`.
+
+"Flow log" is the name of the
+[field](https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html#flow-logs-fields). Only `event_time` and
+the first two `_floe_` columns are never NULL.
+
+| Column | Type | Flow log |
+|---|---|---|
+| `event_time` | timestamp | `start`. The table is partitioned by its day |
+| `end_time` | timestamp | `end` |
+| `version` | int | `version` |
+| `account_id` | string | `account-id` |
+| `interface_id` | string | `interface-id` |
+| `srcaddr` | string | `srcaddr` |
+| `dstaddr` | string | `dstaddr` |
+| `srcport` | int | `srcport` |
+| `dstport` | int | `dstport` |
+| `protocol` | int | `protocol`: 6 is TCP, 17 is UDP, 1 is ICMP |
+| `packets` | bigint | `packets` |
+| `bytes` | bigint | `bytes` |
+| `action` | string | `action`: `ACCEPT` or `REJECT` |
+| `log_status` | string | `log-status`: `OK`, `NODATA` or `SKIPDATA` |
+| `vpc_id` | string | `vpc-id` |
+| `subnet_id` | string | `subnet-id` |
+| `instance_id` | string | `instance-id` |
+| `tcp_flags` | int | `tcp-flags`: 2 is SYN, 18 is SYN-ACK, 1 is FIN, 4 is RST, added up |
+| `type` | string | `type`: `IPv4`, `IPv6` or `EFA` |
+| `pkt_srcaddr` | string | `pkt-srcaddr`: the original source, behind a NAT gateway for example |
+| `pkt_dstaddr` | string | `pkt-dstaddr` |
+| `aws_region` | string | `region` |
+| `az_id` | string | `az-id` |
+| `sublocation_type` | string | `sublocation-type` |
+| `sublocation_id` | string | `sublocation-id` |
+| `pkt_src_aws_service` | string | `pkt-src-aws-service` |
+| `pkt_dst_aws_service` | string | `pkt-dst-aws-service` |
+| `flow_direction` | string | `flow-direction`: `ingress` or `egress` |
+| `traffic_path` | int | `traffic-path` |
+| `reject_reason` | string | `reject-reason` |
+| `_floe_source_key` | string | The S3 key of the file that the record came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | Every other field that has a value. NULL when there is none |

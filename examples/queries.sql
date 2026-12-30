@@ -94,3 +94,27 @@ WHERE g.event_time >= current_timestamp - interval '7' day
   AND c.event_time >= current_timestamp - interval '7' day
 ORDER BY c.event_time DESC
 LIMIT 200;
+
+-- VPC Flow Logs (log_source = "vpcflow", see docs/guide.md). Table: floe_vpcflow.vpcflow.
+
+-- 9. Who sent the most out of the network yesterday
+SELECT srcaddr, dstaddr, dstport, sum(bytes) AS bytes
+FROM floe_vpcflow.vpcflow
+WHERE event_time >= current_date - interval '1' day AND event_time < current_date
+  AND flow_direction = 'egress' AND action = 'ACCEPT'
+GROUP BY 1, 2, 3
+ORDER BY bytes DESC
+LIMIT 50;
+
+-- 10. Who did that machine talk to? Findings about an instance joined with its traffic
+SELECT g.type, v.flow_direction, v.srcaddr, v.dstaddr, v.dstport, v.action, sum(v.bytes) AS bytes
+FROM (
+  SELECT DISTINCT type, json_extract_scalar(resource, '$.instanceDetails.instanceId') AS instance_id
+  FROM floe_guardduty.guardduty
+  WHERE event_time >= current_timestamp - interval '7' day
+) g
+JOIN floe_vpcflow.vpcflow v ON v.instance_id = g.instance_id
+WHERE v.event_time >= current_timestamp - interval '7' day
+GROUP BY 1, 2, 3, 4, 5, 6
+ORDER BY bytes DESC
+LIMIT 200;

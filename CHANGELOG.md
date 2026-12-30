@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **VPC Flow Logs.** With `log_source = "vpcflow"` a floe stack ingests flow logs in plain text, with any fields in any order. `flow_log_vpc_ids` makes the flow logs. See [the guide](docs/guide.md#vpc-flow-logs) and [the columns](docs/table.md#vpc-flow-logs).
+- `floe backfill --source vpcflow`.
+
 ## [0.4.0] - 2026-12-28
 
 A second source: GuardDuty findings, next to CloudTrail.

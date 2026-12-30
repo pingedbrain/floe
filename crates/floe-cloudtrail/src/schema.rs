@@ -131,3 +131,43 @@ pub fn guardduty_schema() -> SchemaRef {
         field("_floe_extra", DataType::Utf8, true, 23),
     ]))
 }
+
+/// Arrow schema of the `vpcflow` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a flow
+/// log record, and `event_time` is its `start`. Fields that have no column go to `_floe_extra`.
+pub fn vpcflow_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("event_time", timestamp(), false, 1),
+        field("end_time", timestamp(), true, 2),
+        field("version", DataType::Int32, true, 3),
+        field("account_id", DataType::Utf8, true, 4),
+        field("interface_id", DataType::Utf8, true, 5),
+        field("srcaddr", DataType::Utf8, true, 6),
+        field("dstaddr", DataType::Utf8, true, 7),
+        field("srcport", DataType::Int32, true, 8),
+        field("dstport", DataType::Int32, true, 9),
+        field("protocol", DataType::Int32, true, 10),
+        field("packets", DataType::Int64, true, 11),
+        field("bytes", DataType::Int64, true, 12),
+        field("action", DataType::Utf8, true, 13),
+        field("log_status", DataType::Utf8, true, 14),
+        field("vpc_id", DataType::Utf8, true, 15),
+        field("subnet_id", DataType::Utf8, true, 16),
+        field("instance_id", DataType::Utf8, true, 17),
+        field("tcp_flags", DataType::Int32, true, 18),
+        field("type", DataType::Utf8, true, 19),
+        field("pkt_srcaddr", DataType::Utf8, true, 20),
+        field("pkt_dstaddr", DataType::Utf8, true, 21),
+        field("aws_region", DataType::Utf8, true, 22),
+        field("az_id", DataType::Utf8, true, 23),
+        field("sublocation_type", DataType::Utf8, true, 24),
+        field("sublocation_id", DataType::Utf8, true, 25),
+        field("pkt_src_aws_service", DataType::Utf8, true, 26),
+        field("pkt_dst_aws_service", DataType::Utf8, true, 27),
+        field("flow_direction", DataType::Utf8, true, 28),
+        field("traffic_path", DataType::Int32, true, 29),
+        field("reject_reason", DataType::Utf8, true, 30),
+        field("_floe_source_key", DataType::Utf8, false, 31),
+        field("_floe_ingested_at", timestamp(), false, 32),
+        field("_floe_extra", DataType::Utf8, true, 33),
+    ]))
+}

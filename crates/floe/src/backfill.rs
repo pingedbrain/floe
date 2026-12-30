@@ -58,7 +58,7 @@ pub struct BackfillArgs {
     /// Bucket that holds the logs.
     #[arg(long)]
     pub bucket: String,
-    /// Which logs: cloudtrail or guardduty. The same as the stack that has the queue.
+    /// Which logs: cloudtrail, guardduty or vpcflow. The same as the stack that has the queue.
     #[arg(long, default_value = "cloudtrail")]
     pub source: Source,
     /// Root of the layout: AWSLogs/ for the usual layout, or your own prefix.

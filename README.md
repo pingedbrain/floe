@@ -88,6 +88,11 @@ GuardDuty deletes its findings after 90 days. With `log_source = "guardduty"` fl
 their own, next to the CloudTrail one, so you can ask what else that access key did.
 [How to install it](docs/guide.md#guardduty-findings).
 
+## VPC Flow Logs
+
+With `log_source = "vpcflow"` floe ingests who talked to whom in your network, whatever fields your flow logs have.
+[How to install it](docs/guide.md#vpc-flow-logs).
+
 ## What to do with the table
 
 - [`examples/grafana`](examples/grafana/README.md): eleven detection rules, alerts and a dashboard. We turned

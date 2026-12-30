@@ -105,7 +105,7 @@ run "another_source_is_refused" {
   command = plan
 
   variables {
-    log_source = "vpcflow"
+    log_source = "route53"
   }
 
   expect_failures = [var.log_source]

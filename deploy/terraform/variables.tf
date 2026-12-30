@@ -11,12 +11,12 @@ variable "name_prefix" {
 }
 
 variable "log_source" {
-  description = "Which logs this stack ingests: cloudtrail, or guardduty (the findings that GuardDuty exports to S3). One stack per source: give the second one its own name_prefix and glue_database."
+  description = "Which logs this stack ingests: cloudtrail, guardduty (the findings that GuardDuty exports to S3) or vpcflow (VPC Flow Logs in plain text). One stack per source: give the second one its own name_prefix and glue_database."
   type        = string
   default     = "cloudtrail"
   validation {
-    condition     = contains(["cloudtrail", "guardduty"], var.log_source)
-    error_message = "log_source must be cloudtrail or guardduty."
+    condition     = contains(["cloudtrail", "guardduty", "vpcflow"], var.log_source)
+    error_message = "log_source must be cloudtrail, guardduty or vpcflow."
   }
 }
 
@@ -27,6 +27,16 @@ variable "create_guardduty_export" {
   validation {
     condition     = !var.create_guardduty_export || (var.log_source == "guardduty" && var.source_bucket == null)
     error_message = "create_guardduty_export needs log_source = \"guardduty\" and the bucket floe creates: unset source_bucket."
+  }
+}
+
+variable "flow_log_vpc_ids" {
+  description = "VPCs of this region that get a flow log into the bucket that floe creates, with every field that has a column. AWS charges for the logs it delivers. Without it, point floe at a bucket that has flow logs with source_bucket."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = length(var.flow_log_vpc_ids) == 0 || (var.log_source == "vpcflow" && var.source_bucket == null)
+    error_message = "flow_log_vpc_ids needs log_source = \"vpcflow\" and the bucket floe creates: unset source_bucket."
   }
 }
 

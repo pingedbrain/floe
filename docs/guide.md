@@ -131,6 +131,29 @@ lambda_zip_path         = "floe-<tag>-lambda-arm64.zip"
 - **Before you destroy it:** Terraform also schedules the deletion of the key, and without the key nobody can read
   the exported files. AWS waits 30 days, and until then you can cancel it. The table does not use that key.
 
+## VPC Flow Logs
+
+With `log_source = "vpcflow"`, floe puts VPC Flow Logs in the table `vpcflow` ([its columns](table.md#vpc-flow-logs)):
+who talked to whom in your network. Like GuardDuty, it is a stack of its own, with its own copy of
+`deploy/terraform` or its own workspace:
+
+```hcl
+log_source       = "vpcflow"
+flow_log_vpc_ids = ["vpc-0123456789abcdef0"]
+name_prefix      = "floe-vpc-"
+glue_database    = "floe_vpcflow"
+lambda_zip_path  = "floe-<tag>-lambda-arm64.zip"
+```
+
+- `flow_log_vpc_ids` makes a flow log for each VPC, with every field that has a column. AWS charges for what flow
+  logs deliver, by the GB, and a busy network makes a lot. Start with one VPC and look at the bill.
+- **If you have flow logs in S3 already**, leave `flow_log_vpc_ids` out and use `source_bucket` and `source_events`.
+  They can have any fields in any order, as long as `start` is one of them: the default format has it.
+- **Plain text only**, which is what AWS writes unless you ask for something else. floe skips the files of a flow
+  log in Parquet, and does not find those with Hive-compatible prefixes. A folder per hour is fine.
+- The first file takes about 10 minutes.
+- `floe backfill` needs `--source vpcflow`.
+
 ## KMS and other accounts
 
 - `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account

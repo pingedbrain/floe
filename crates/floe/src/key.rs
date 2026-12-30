@@ -129,5 +129,16 @@ mod tests {
         assert_eq!(classify(Source::CloudTrail, &finding), KeyClass::SkipOther);
         // GuardDuty writes this empty object when the export is set up.
         assert_eq!(classify(Source::GuardDuty, "AWSLogs/"), KeyClass::SkipOther);
+
+        // Also with a folder per hour. The other format, Parquet, is not read.
+        let flows = format!("{PREFIX}/vpcflowlogs/us-east-1/2026/12/30");
+        for (file, class) in [
+            ("a.log.gz", KeyClass::Ingest),
+            ("14/a.log.gz", KeyClass::Ingest),
+            ("a.log.parquet", KeyClass::SkipOther),
+        ] {
+            let key = format!("{flows}/{file}");
+            assert_eq!(classify(Source::VpcFlow, &key), class, "{file}");
+        }
     }
 }
