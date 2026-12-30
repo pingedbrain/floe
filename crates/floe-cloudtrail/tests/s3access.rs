@@ -70,25 +70,54 @@ fn the_documented_lines_fill_their_columns() {
 }
 
 #[test]
-fn a_client_cannot_stop_a_file_nor_hide_its_request() {
-    for agent in [
-        r#"a" "b"#,
-        r#"" "-" "-"#,
-        r#"half " quote"#,
-        r#"\"#,
-        r#"" ""#,
+fn a_client_cannot_choose_the_other_columns() {
+    let clean = parse(PUT).unwrap();
+    // What the client sends as referer and user agent, and whether they can be told apart. S3 wrote the
+    // second, the third and the fourth like this on 30 Dec 2026.
+    for (referer, agent, clear) in [
+        (r#"-"#, r#"\"#, true),
+        (r#"-"#, r#"half " quote"#, true),
+        (r#"-"#, r#"" "-" "-" 0 -"#, false),
+        (r#"-"#, r#"a" "b"#, false),
+        (r#"a"b"#, r#"c"#, true),
+        (r#"-"#, r#"" ""#, false),
+        (r#"-"#, r#"x" 200 - 1 "y"#, true),
+        (r#"-"#, r#"x" - id sig cipher auth host tls - - - "#, true),
+        (r#"" 200 - 1 1 1 1 "-"#, r#"x"#, true),
     ] {
-        let line = PUT.replace("S3Console/0.4", agent);
+        let sent = format!(r#""{referer}" "{agent}""#);
+        let line = PUT.replace(r#""-" "S3Console/0.4""#, &sent);
         let batch = parse(&format!("{PUT}\n{line}\n{PUT}\n")).unwrap();
-        assert_eq!(batch.num_rows(), 3, "{agent}");
-        assert_eq!(value(&batch, "remote_ip", 1).unwrap(), "192.0.2.3");
-        assert_eq!(value(&batch, "key", 1).unwrap(), "s3-dg.pdf");
-        assert_eq!(value(&batch, "source_region", 2).unwrap(), "us-east-1");
+        assert_eq!(batch.num_rows(), 3, "{sent}");
+        for field in clean.schema().fields() {
+            let name = field.name().as_str();
+            let expected = match (name, clear) {
+                ("referer", true) => Some(referer.to_string()).filter(|v| v != "-"),
+                ("user_agent", true) => Some(agent.to_string()),
+                ("referer" | "user_agent", false) => None,
+                ("_floe_extra", false) => {
+                    let extra = value(&batch, name, 1).unwrap();
+                    let extra: serde_json::Value = serde_json::from_str(&extra).unwrap();
+                    assert_eq!(extra, serde_json::json!({ "line": line }));
+                    continue;
+                }
+                _ => value(&clean, name, 0),
+            };
+            assert_eq!(value(&batch, name, 1), expected, "{name} of {sent}");
+        }
     }
-    let line = PUT.replace("S3Console/0.4", r#"a" "b"#);
-    let extra = value(&parse(&line).unwrap(), "_floe_extra", 0).unwrap();
+}
+
+#[test]
+fn a_line_with_quotes_that_ends_early_keeps_what_s3_wrote_first() {
+    let line = PUT.replace("S3Console/0.4", r#"half " quote"#);
+    let line = &line[..line.find(" 10S62").unwrap()];
+    let batch = parse(line).unwrap();
+    assert_eq!(value(&batch, "key", 0).unwrap(), "s3-dg.pdf");
+    assert_eq!(value(&batch, "http_status", 0), None);
+    let extra = value(&batch, "_floe_extra", 0).unwrap();
     let extra: serde_json::Value = serde_json::from_str(&extra).unwrap();
-    assert_eq!(extra["line"], line.as_str());
+    assert_eq!(extra["line"], line);
 }
 
 #[test]

@@ -322,10 +322,10 @@ the first two `_floe_` columns are never NULL.
 With `log_source = "s3access"`, the table is `s3access`. **A row is a request to a bucket** that has server access logging
 on. AWS writes these logs on a best-effort basis: a request can be missing, or be there twice.
 
-The client writes the request URI, the referer and the user agent, and S3 leaves the quotes in them as they are. When a
-line cannot be told apart because of that, its row has the columns up to `key`, and the whole line is in `_floe_extra`:
-`json_extract_scalar(_floe_extra, '$.line')`. Bytes that are not UTF-8 become U+FFFD. Fields that AWS adds after these are
-in `_floe_extra` by their position, as `field_28`.
+The client writes the request URI, the referer and the user agent, and S3 leaves the quotes in them as they are. The
+other columns are right all the same. When it is not clear where the referer ends and the user agent starts, both are NULL
+and the whole line is in `_floe_extra`: `json_extract_scalar(_floe_extra, '$.line')`. Bytes that are not UTF-8 become
+U+FFFD. Fields that AWS adds after these are in `_floe_extra` by their position, as `field_28`.
 
 "Access log" is the name of the [field](https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html). Only
 `event_time` and the first two `_floe_` columns are never NULL.
