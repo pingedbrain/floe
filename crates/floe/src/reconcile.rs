@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backfill::{
     BATCH, BackfillArgs, BackfillError, Disposition, Item, Queue, RegionPager, Scan, Sender,
-    disposition, list_prefixes, notification, prefix_is_account_folder, trail_roots_under,
+    day_roots, disposition, list_prefixes, notification, prefix_is_account_folder,
+    trail_roots_under,
 };
 use crate::handler::CHECK_TABLE;
 use crate::ledger::{Ledger, LedgerError};
@@ -161,7 +162,8 @@ pub fn notification_body(bucket: &str, item: &Item) -> String {
 }
 
 /// Region folders (`.../CloudTrail/<region>/`) at or below `prefix`, which is the stack's
-/// `source_prefix`: usually `AWSLogs/`, but it can be one account, one trail or one region.
+/// `source_prefix`: usually `AWSLogs/`, but it can be one account, one trail or one region. For WAF, the
+/// folders of the web ACLs in them.
 async fn region_folders(
     s3: &S3,
     source: Source,
@@ -175,7 +177,10 @@ async fn region_folders(
     let mut is_trail_bucket = false;
     if let Some((_, below)) = prefix.split_once(&own) {
         match below.strip_suffix('/') {
-            Some(region) if !region.contains('/') => return Ok(vec![prefix.to_string()]),
+            Some(region) if !region.contains('/') => {
+                let region = vec![prefix.to_string()];
+                return Ok(day_roots(s3, source, bucket, region, scan).await?);
+            }
             None if below.is_empty() => {
                 trails.push(prefix.to_string());
                 is_trail_bucket = true;
@@ -208,8 +213,8 @@ async fn region_folders(
         regions.extend(list_prefixes(s3, bucket, &trail, scan).await?);
     }
     if regions.is_empty() && !is_trail_bucket {
-        // The others make their folder with the first file. A first finding can take months, and a network
-        // without machines has no flows.
+        // The others make their folder with the first file. A first finding can take months, and nobody
+        // may call a new load balancer.
         if source != Source::CloudTrail {
             eprintln!("no {folder} folders under s3://{bucket}/{prefix} yet");
             return Ok(regions);
@@ -218,7 +223,7 @@ async fn region_folders(
             "no {folder} folders under s3://{bucket}/{prefix}: check source_prefix"
         )));
     }
-    Ok(regions)
+    Ok(day_roots(s3, source, bucket, regions, scan).await?)
 }
 
 /// One run. The counts are logged also when it fails. Every failure is an `Err`, so the invocation

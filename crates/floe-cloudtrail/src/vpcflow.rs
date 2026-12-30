@@ -3,10 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_array::builder::{Int32Builder, Int64Builder, StringBuilder};
 use arrow_array::{ArrayRef, RecordBatch, StringArray, new_null_array};
-use arrow_schema::DataType;
 
+use crate::columns::Values;
 use crate::error::CoreError;
 use crate::parse::{RowContext, Timed, micros_array};
 use crate::schema::vpcflow_schema;
@@ -68,63 +67,6 @@ fn aws_name(column: &str) -> String {
     }
 }
 
-enum Values {
-    Text(StringBuilder),
-    Int(Int32Builder),
-    Long(Int64Builder),
-    Time(Vec<Option<i64>>),
-}
-
-impl Values {
-    fn new(data_type: &DataType) -> Self {
-        match data_type {
-            DataType::Int32 => Self::Int(Int32Builder::new()),
-            DataType::Int64 => Self::Long(Int64Builder::new()),
-            DataType::Timestamp(..) => Self::Time(Vec::new()),
-            _ => Self::Text(StringBuilder::new()),
-        }
-    }
-
-    /// False when the column cannot hold the value: then it is NULL.
-    fn push(&mut self, value: Option<&str>) -> bool {
-        fn number<T>(value: Option<&str>, parse: impl Fn(&str) -> Option<T>) -> (Option<T>, bool) {
-            let number = value.and_then(parse);
-            let fits = value.is_none() || number.is_some();
-            (number, fits)
-        }
-        match self {
-            Self::Text(column) => {
-                column.append_option(value);
-                true
-            }
-            Self::Int(column) => {
-                let (number, fits) = number(value, |v| v.parse().ok());
-                column.append_option(number);
-                fits
-            }
-            Self::Long(column) => {
-                let (number, fits) = number(value, |v| v.parse().ok());
-                column.append_option(number);
-                fits
-            }
-            Self::Time(column) => {
-                let (time, fits) = number(value, seconds_to_micros);
-                column.push(time);
-                fits
-            }
-        }
-    }
-
-    fn finish(self) -> ArrayRef {
-        match self {
-            Self::Text(mut column) => Arc::new(column.finish()),
-            Self::Int(mut column) => Arc::new(column.finish()),
-            Self::Long(mut column) => Arc::new(column.finish()),
-            Self::Time(column) => micros_array(column),
-        }
-    }
-}
-
 pub(crate) fn build(
     header: &Header,
     times: Vec<i64>,
@@ -138,11 +80,12 @@ pub(crate) fn build(
     for (i, name) in header.0.iter().enumerate() {
         let repeated = header.0[..i].contains(name);
         let field = schema.fields().iter().find(|f| aws_name(f.name()) == *name);
-        columns.push(
-            field
-                .filter(|_| !repeated)
-                .map(|f| (f.name().as_str(), Values::new(f.data_type()))),
-        );
+        columns.push(field.filter(|_| !repeated).map(|f| {
+            (
+                f.name().as_str(),
+                Values::new(f.data_type(), seconds_to_micros),
+            )
+        }));
     }
     let mut extras: Vec<Option<String>> = Vec::with_capacity(n);
     for line in lines {

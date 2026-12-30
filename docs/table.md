@@ -1,7 +1,8 @@
 # The tables
 
 What you can rely on when you query floe's tables or build on top of them. This is about `cloudtrail`.
-[GuardDuty findings](#guardduty) and [VPC Flow Logs](#vpc-flow-logs) have a section each, and the same promises.
+[GuardDuty findings](#guardduty), [VPC Flow Logs](#vpc-flow-logs), [load balancer access logs](#load-balancers) and
+[AWS WAF logs](#aws-waf) have a section each, and the same promises.
 
 - **One row per CloudTrail event**, in the Iceberg table `cloudtrail` (setting `table_name`) of the Glue
   database `floe` (setting `glue_database`).
@@ -183,3 +184,101 @@ the first two `_floe_` columns are never NULL.
 | `_floe_source_key` | string | The S3 key of the file that the record came in |
 | `_floe_ingested_at` | timestamp | When floe first took that file |
 | `_floe_extra` | string (JSON) | Every other field that has a value. NULL when there is none |
+
+## Load balancers
+
+With `log_source = "alb"`, the table is `alb`. **A row is a request** to an Application Load Balancer, or a WebSocket
+connection. AWS writes these logs on a best-effort basis: some requests may not be there.
+
+A column is NULL when the file has a `-` for it. Fields that AWS adds after these are in `_floe_extra` by their position,
+as `field_37`.
+
+The client writes the request line and the user agent, and can put anything there. When a line cannot be told apart
+because of that, its row has the columns up to `sent_bytes`, and the whole line is in `_floe_extra`:
+`json_extract_scalar(_floe_extra, '$.line')`. Bytes that are not UTF-8 become U+FFFD.
+
+"Access log" is the name of the
+[field](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#access-log-entry-format).
+Only `event_time` and the first two `_floe_` columns are never NULL.
+
+| Column | Type | Access log |
+|---|---|---|
+| `event_time` | timestamp | `time`: when the load balancer answered. The table is partitioned by its day |
+| `type` | string | `type`: `http`, `https`, `h2`, `grpcs`, `ws` or `wss` |
+| `elb` | string | `elb` |
+| `client_ip` | string | `client:port`, the address |
+| `client_port` | int | `client:port`, the port |
+| `target_ip` | string | `target:port`, the address |
+| `target_port` | int | `target:port`, the port |
+| `request_processing_time` | double | `request_processing_time`, in seconds. -1 when the request did not reach a target |
+| `target_processing_time` | double | `target_processing_time` |
+| `response_processing_time` | double | `response_processing_time` |
+| `elb_status_code` | int | `elb_status_code`. AWS's `000` is 0 |
+| `target_status_code` | int | `target_status_code` |
+| `received_bytes` | bigint | `received_bytes` |
+| `sent_bytes` | bigint | `sent_bytes` |
+| `request_line` | string | `request_line`: method, URL and version |
+| `user_agent` | string | `user_agent` |
+| `ssl_cipher` | string | `ssl_cipher` |
+| `ssl_protocol` | string | `ssl_protocol` |
+| `target_group_arn` | string | `target_group_arn` |
+| `trace_id` | string | `trace_id` |
+| `domain_name` | string | `domain_name` |
+| `chosen_cert_arn` | string | `chosen_cert_arn` |
+| `matched_rule_priority` | int | `matched_rule_priority` |
+| `request_creation_time` | timestamp | `request_creation_time` |
+| `actions_executed` | string | `actions_executed`: `waf,forward` for example |
+| `redirect_url` | string | `redirect_url` |
+| `error_reason` | string | `error_reason` |
+| `target_port_list` | string | `target:port_list` |
+| `target_status_code_list` | string | `target_status_code_list` |
+| `classification` | string | `classification` |
+| `classification_reason` | string | `classification_reason` |
+| `conn_trace_id` | string | `conn_trace_id` |
+| `transformed_host` | string | `transformed_host` |
+| `transformed_uri` | string | `transformed_uri` |
+| `request_transform_status` | string | `request_transform_status` |
+| `ip_address` | string | `ip_address`: the one of the load balancer node |
+| `target_error_code` | string | `target_error_code` |
+| `elb_error_code` | string | `elb_error_code` |
+| `_floe_source_key` | string | The S3 key of the file that the request came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | What has no column. NULL when there is nothing |
+
+## AWS WAF
+
+With `log_source = "waf"`, the table is `waf`. **A row is a request that a web ACL looked at**, allowed or not. The columns
+that say JSON have the original text. Bytes that are not UTF-8 become U+FFFD.
+
+"WAF" is the name of the [field](https://docs.aws.amazon.com/waf/latest/developerguide/logging-fields.html). Only
+`event_time` and the first two `_floe_` columns are never NULL.
+
+| Column | Type | WAF |
+|---|---|---|
+| `event_time` | timestamp | `timestamp`. The table is partitioned by its day |
+| `action` | string | `action`: `ALLOW`, `BLOCK`, `CAPTCHA` or `CHALLENGE` |
+| `web_acl_id` | string | `webaclId` |
+| `terminating_rule_id` | string | `terminatingRuleId` |
+| `terminating_rule_type` | string | `terminatingRuleType` |
+| `client_ip` | string | `httpRequest.clientIp` |
+| `country` | string | `httpRequest.country` |
+| `http_method` | string | `httpRequest.httpMethod` |
+| `uri` | string | `httpRequest.uri` |
+| `args` | string | `httpRequest.args` |
+| `http_version` | string | `httpRequest.httpVersion` |
+| `request_id` | string | `httpRequest.requestId`. For a load balancer, the trace ID |
+| `headers` | string (JSON) | `httpRequest.headers` |
+| `http_source_name` | string | `httpSourceName`: `ALB`, `CF` (CloudFront), `APIGW`... |
+| `http_source_id` | string | `httpSourceId` |
+| `response_code_sent` | int | `responseCodeSent` |
+| `labels` | string (JSON) | `labels` |
+| `rule_group_list` | string (JSON) | `ruleGroupList` |
+| `rate_based_rule_list` | string (JSON) | `rateBasedRuleList` |
+| `non_terminating_matching_rules` | string (JSON) | `nonTerminatingMatchingRules` |
+| `terminating_rule_match_details` | string (JSON) | `terminatingRuleMatchDetails` |
+| `ja3_fingerprint` | string | `ja3Fingerprint` |
+| `ja4_fingerprint` | string | `ja4Fingerprint` |
+| `format_version` | int | `formatVersion` |
+| `_floe_source_key` | string | The S3 key of the file that the request came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | Every other field, at the place it had. NULL when there is none |

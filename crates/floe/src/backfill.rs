@@ -58,7 +58,7 @@ pub struct BackfillArgs {
     /// Bucket that holds the logs.
     #[arg(long)]
     pub bucket: String,
-    /// Which logs: cloudtrail, guardduty or vpcflow. The same as the stack that has the queue.
+    /// Which logs: cloudtrail, guardduty, vpcflow, alb or waf. The same as the stack that has the queue.
     #[arg(long, default_value = "cloudtrail")]
     pub source: Source,
     /// Root of the layout: AWSLogs/ for the usual layout, or your own prefix.
@@ -491,8 +491,27 @@ pub async fn region_folders(
             regions.push(region);
         }
     }
-    scan.region_folders = regions.len() as u64;
-    Ok(regions)
+    let folders = day_roots(s3, args.source, &args.bucket, regions, scan).await?;
+    scan.region_folders = folders.len() as u64;
+    Ok(folders)
+}
+
+/// The folders that hold the days: the region folders, or the ones right under them.
+pub async fn day_roots(
+    s3: &S3,
+    source: Source,
+    bucket: &str,
+    regions: Vec<String>,
+    scan: &mut Scan,
+) -> Result<Vec<String>, BackfillError> {
+    if !source.folder_per_name() {
+        return Ok(regions);
+    }
+    let mut folders = Vec::new();
+    for region in &regions {
+        folders.extend(list_prefixes(s3, bucket, region, scan).await?);
+    }
+    Ok(folders)
 }
 
 /// Counts what would be sent, without sending. Lists each region folder once, page by page.

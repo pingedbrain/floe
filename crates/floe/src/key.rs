@@ -26,7 +26,9 @@ pub fn classify(source: Source, key: &str) -> KeyClass {
         KeyClass::SkipDigest
     } else if segments.contains(&"CloudTrail-Insight") {
         KeyClass::SkipInsight
-    } else if segments.contains(&source.folder()) && key.ends_with(source.extension()) {
+    } else if segments.contains(&source.folder())
+        && segments.last().is_some_and(|name| source.owns(name))
+    {
         KeyClass::Ingest
     } else {
         KeyClass::SkipOther
@@ -140,5 +142,46 @@ mod tests {
             let key = format!("{flows}/{file}");
             assert_eq!(classify(Source::VpcFlow, &key), class, "{file}");
         }
+    }
+
+    #[test]
+    fn only_the_access_logs_of_an_alb_are_ingested() {
+        let day = format!("{PREFIX}/elasticloadbalancing/us-east-2/2026/12/30");
+        let name = "123456789012_elasticloadbalancing_us-east-2";
+        let rest = "1234567890abcdef_20261230T2340Z_10.0.0.1_20sg8hgm.log.gz";
+        for (file, class) in [
+            (format!("{name}_app.web.{rest}"), KeyClass::Ingest),
+            (format!("{name}_net.web.{rest}"), KeyClass::SkipOther),
+            (
+                format!("conn_log_{name}_app.web.{rest}"),
+                KeyClass::SkipOther,
+            ),
+            (
+                format!("health_check_log_{name}_app.web.{rest}"),
+                KeyClass::SkipOther,
+            ),
+            // A Classic Load Balancer.
+            (
+                format!("{name}_web_20261230T2340Z_10.0.0.1_20sg8hgm.log"),
+                KeyClass::SkipOther,
+            ),
+        ] {
+            assert_eq!(
+                classify(Source::Alb, &format!("{day}/{file}")),
+                class,
+                "{file}"
+            );
+        }
+        let test_file = format!("{PREFIX}/ELBAccessLogTestFile");
+        assert_eq!(classify(Source::Alb, &test_file), KeyClass::SkipOther);
+    }
+
+    #[test]
+    fn waf_logs_are_ingested() {
+        let key = format!(
+            "{PREFIX}/WAFLogs/us-east-1/TEST-WEBACL/2026/12/30/22/10/123456789012_waflogs_us-east-1_TEST-WEBACL_20261230T2210Z_e0ca43b5.log.gz"
+        );
+        assert_eq!(classify(Source::Waf, &key), KeyClass::Ingest);
+        assert_eq!(classify(Source::Alb, &key), KeyClass::SkipOther);
     }
 }

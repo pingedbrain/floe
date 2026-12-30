@@ -27,7 +27,7 @@ run "no_flow_log_unless_asked" {
     error_message = "the Lambda must read flow logs into the vpcflow table"
   }
   assert {
-    condition     = length(aws_flow_log.this) == 0 && length(aws_s3_bucket_policy.flow_logs) == 0
+    condition     = length(aws_flow_log.this) == 0 && length(aws_s3_bucket_policy.writer) == 0
     error_message = "no VPC is touched unless flow_log_vpc_ids is set"
   }
   assert {
@@ -44,7 +44,7 @@ run "a_flow_log_per_vpc" {
   }
 
   assert {
-    condition     = length(aws_flow_log.this) == 2 && length(aws_s3_bucket_policy.flow_logs) == 1
+    condition     = length(aws_flow_log.this) == 2 && length(aws_s3_bucket_policy.writer) == 1
     error_message = "one flow log per VPC, and the bucket lets them write"
   }
   assert {
@@ -52,7 +52,7 @@ run "a_flow_log_per_vpc" {
     error_message = "the format is a list of AWS field names, with the start that floe needs"
   }
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.flow_logs_bucket[0].statement : length(s.condition) == 2])
+    condition     = alltrue([for s in data.aws_iam_policy_document.writer_bucket["vpcflow"].statement : length(s.condition) == 1])
     error_message = "only this account may write to the bucket"
   }
 }

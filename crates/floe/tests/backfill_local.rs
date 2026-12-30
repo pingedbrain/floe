@@ -132,6 +132,11 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
         gzip(b""),
     )
     .await;
+    // WAF has a folder per web ACL before the days.
+    for acl in ["one", "two"] {
+        let key = format!("AWSLogs/123456789012/WAFLogs/us-east-1/{acl}/2026/12/17/10/05/a.log.gz");
+        put(&key, gzip(b"")).await;
+    }
 
     let s3 = s3_client(Some(ENDPOINT)).await;
     let args = BackfillArgs {
@@ -175,6 +180,12 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     };
     let found = backfill::scan(&s3, &findings).await.unwrap();
     assert_eq!((found.region_folders, found.to_send), (1, 1));
+    let requests = BackfillArgs {
+        source: Source::Waf,
+        ..args.clone()
+    };
+    let found = backfill::scan(&s3, &requests).await.unwrap();
+    assert_eq!((found.region_folders, found.to_send), (2, 2));
 
     let queue = Capture::default();
     let sender = Sender {

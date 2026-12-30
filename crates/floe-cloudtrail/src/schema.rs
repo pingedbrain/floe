@@ -171,3 +171,85 @@ pub fn vpcflow_schema() -> SchemaRef {
         field("_floe_extra", DataType::Utf8, true, 33),
     ]))
 }
+
+/// Arrow schema of the `alb` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a request to an
+/// Application Load Balancer. After `event_time`, the columns have the order of the fields of a line.
+pub fn alb_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("event_time", timestamp(), false, 1),
+        field("type", DataType::Utf8, true, 2),
+        field("elb", DataType::Utf8, true, 3),
+        field("client_ip", DataType::Utf8, true, 4),
+        field("client_port", DataType::Int32, true, 5),
+        field("target_ip", DataType::Utf8, true, 6),
+        field("target_port", DataType::Int32, true, 7),
+        field("request_processing_time", DataType::Float64, true, 8),
+        field("target_processing_time", DataType::Float64, true, 9),
+        field("response_processing_time", DataType::Float64, true, 10),
+        field("elb_status_code", DataType::Int32, true, 11),
+        field("target_status_code", DataType::Int32, true, 12),
+        field("received_bytes", DataType::Int64, true, 13),
+        field("sent_bytes", DataType::Int64, true, 14),
+        field("request_line", DataType::Utf8, true, 15),
+        field("user_agent", DataType::Utf8, true, 16),
+        field("ssl_cipher", DataType::Utf8, true, 17),
+        field("ssl_protocol", DataType::Utf8, true, 18),
+        field("target_group_arn", DataType::Utf8, true, 19),
+        field("trace_id", DataType::Utf8, true, 20),
+        field("domain_name", DataType::Utf8, true, 21),
+        field("chosen_cert_arn", DataType::Utf8, true, 22),
+        field("matched_rule_priority", DataType::Int32, true, 23),
+        field("request_creation_time", timestamp(), true, 24),
+        field("actions_executed", DataType::Utf8, true, 25),
+        field("redirect_url", DataType::Utf8, true, 26),
+        field("error_reason", DataType::Utf8, true, 27),
+        field("target_port_list", DataType::Utf8, true, 28),
+        field("target_status_code_list", DataType::Utf8, true, 29),
+        field("classification", DataType::Utf8, true, 30),
+        field("classification_reason", DataType::Utf8, true, 31),
+        field("conn_trace_id", DataType::Utf8, true, 32),
+        field("transformed_host", DataType::Utf8, true, 33),
+        field("transformed_uri", DataType::Utf8, true, 34),
+        field("request_transform_status", DataType::Utf8, true, 35),
+        field("ip_address", DataType::Utf8, true, 36),
+        field("target_error_code", DataType::Utf8, true, 37),
+        field("elb_error_code", DataType::Utf8, true, 38),
+        field("_floe_source_key", DataType::Utf8, false, 39),
+        field("_floe_ingested_at", timestamp(), false, 40),
+        field("_floe_extra", DataType::Utf8, true, 41),
+    ]))
+}
+
+/// Arrow schema of the `waf` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a request that a
+/// web ACL looked at.
+pub fn waf_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("event_time", timestamp(), false, 1),
+        field("action", DataType::Utf8, true, 2),
+        field("web_acl_id", DataType::Utf8, true, 3),
+        field("terminating_rule_id", DataType::Utf8, true, 4),
+        field("terminating_rule_type", DataType::Utf8, true, 5),
+        field("client_ip", DataType::Utf8, true, 6),
+        field("country", DataType::Utf8, true, 7),
+        field("http_method", DataType::Utf8, true, 8),
+        field("uri", DataType::Utf8, true, 9),
+        field("args", DataType::Utf8, true, 10),
+        field("http_version", DataType::Utf8, true, 11),
+        field("request_id", DataType::Utf8, true, 12),
+        field("headers", DataType::Utf8, true, 13),
+        field("http_source_name", DataType::Utf8, true, 14),
+        field("http_source_id", DataType::Utf8, true, 15),
+        field("response_code_sent", DataType::Int32, true, 16),
+        field("labels", DataType::Utf8, true, 17),
+        field("rule_group_list", DataType::Utf8, true, 18),
+        field("rate_based_rule_list", DataType::Utf8, true, 19),
+        field("non_terminating_matching_rules", DataType::Utf8, true, 20),
+        field("terminating_rule_match_details", DataType::Utf8, true, 21),
+        field("ja3_fingerprint", DataType::Utf8, true, 22),
+        field("ja4_fingerprint", DataType::Utf8, true, 23),
+        field("format_version", DataType::Int32, true, 24),
+        field("_floe_source_key", DataType::Utf8, false, 25),
+        field("_floe_ingested_at", timestamp(), false, 26),
+        field("_floe_extra", DataType::Utf8, true, 27),
+    ]))
+}

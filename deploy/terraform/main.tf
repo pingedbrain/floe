@@ -53,8 +53,9 @@ data "aws_partition" "current" {}
 
 # The logs (source), only when floe creates it (source_bucket = null).
 resource "aws_s3_bucket" "logs" {
-  count         = local.create_bucket ? 1 : 0
-  bucket        = "${var.name_prefix}logs-${local.account_id}-${var.region}"
+  count = local.create_bucket ? 1 : 0
+  # AWS WAF only writes to buckets with this start.
+  bucket        = "${var.log_source == "waf" ? "aws-waf-logs-" : ""}${var.name_prefix}logs-${local.account_id}-${var.region}"
   force_destroy = var.force_destroy
 }
 
@@ -241,6 +242,53 @@ resource "aws_guardduty_publishing_destination" "this" {
   depends_on = [aws_s3_bucket_policy.guardduty, aws_s3_bucket_notification.source]
 }
 
+# ---------------------------------------------------------------- who writes to the bucket floe creates
+
+# Flow logs that floe makes, and the load balancers and web ACLs of this account, which are yours: they only
+# need to be told the name of the bucket.
+locals {
+  log_writers = {
+    vpcflow = { service = "delivery.logs.amazonaws.com", source = "logs:${var.region}:${local.account_id}:*" }
+    # The logs of a CloudFront web ACL come from us-east-1.
+    waf = { service = "delivery.logs.amazonaws.com", source = "logs:*:${local.account_id}:*" }
+    alb = { service = "logdelivery.elasticloadbalancing.amazonaws.com", source = "elasticloadbalancing:${var.region}:${local.account_id}:loadbalancer/*" }
+  }
+  log_writer = (
+    local.create_bucket && (local.create_flow_logs || contains(["alb", "waf"], var.log_source))
+    ? { (var.log_source) = local.log_writers[var.log_source] } : {}
+  )
+}
+
+data "aws_iam_policy_document" "writer_bucket" {
+  for_each = local.log_writer
+
+  dynamic "statement" {
+    for_each = merge(
+      { "s3:PutObject" = "${aws_s3_bucket.logs[0].arn}/AWSLogs/${local.account_id}/*" },
+      each.key == "alb" ? {} : { "s3:GetBucketAcl" = aws_s3_bucket.logs[0].arn },
+    )
+    content {
+      actions   = [statement.key]
+      resources = [statement.value]
+      principals {
+        type        = "Service"
+        identifiers = [each.value.service]
+      }
+      condition {
+        test     = "ArnLike"
+        variable = "aws:SourceArn"
+        values   = ["arn:${local.partition}:${each.value.source}"]
+      }
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "writer" {
+  for_each = local.log_writer
+  bucket   = aws_s3_bucket.logs[0].id
+  policy   = data.aws_iam_policy_document.writer_bucket[each.key].json
+}
+
 # ---------------------------------------------------------------- VPC Flow Logs
 
 locals {
@@ -255,41 +303,6 @@ locals {
   ]
 }
 
-data "aws_iam_policy_document" "flow_logs_bucket" {
-  count = local.create_flow_logs ? 1 : 0
-
-  dynamic "statement" {
-    for_each = {
-      "s3:GetBucketAcl" = aws_s3_bucket.logs[0].arn
-      "s3:PutObject"    = "${aws_s3_bucket.logs[0].arn}/AWSLogs/${local.account_id}/*"
-    }
-    content {
-      actions   = [statement.key]
-      resources = [statement.value]
-      principals {
-        type        = "Service"
-        identifiers = ["delivery.logs.amazonaws.com"]
-      }
-      condition {
-        test     = "StringEquals"
-        variable = "aws:SourceAccount"
-        values   = [local.account_id]
-      }
-      condition {
-        test     = "ArnLike"
-        variable = "aws:SourceArn"
-        values   = ["arn:${local.partition}:logs:${var.region}:${local.account_id}:*"]
-      }
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "flow_logs" {
-  count  = local.create_flow_logs ? 1 : 0
-  bucket = aws_s3_bucket.logs[0].id
-  policy = data.aws_iam_policy_document.flow_logs_bucket[0].json
-}
-
 resource "aws_flow_log" "this" {
   for_each             = var.flow_log_vpc_ids
   vpc_id               = each.value
@@ -298,7 +311,7 @@ resource "aws_flow_log" "this" {
   log_destination      = aws_s3_bucket.logs[0].arn
   log_format           = join(" ", [for f in local.flow_log_fields : format("$%s", "{${f}}")])
   # The queue hears about the first file too.
-  depends_on = [aws_s3_bucket_policy.flow_logs, aws_s3_bucket_notification.source]
+  depends_on = [aws_s3_bucket_policy.writer, aws_s3_bucket_notification.source]
 }
 
 # ---------------------------------------------------------------- queue
@@ -331,9 +344,10 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
 # delivers every few minutes, and floe's own activity makes events even in an idle account, though only in
 # the 3 or 4 hours when its daily jobs run. The daily reconcile also sends the files that were not
 # notified, all in the same hour. So: at most 2 hours with messages in the last 24. A flow log delivers all
-# day while there is a network interface, used or not. A day without findings is normal: no alarm for it.
+# day while there is a network interface, used or not. A day without findings, or without
+# requests to a load balancer, can be normal: no alarm for those.
 resource "aws_cloudwatch_metric_alarm" "no_logs" {
-  count               = var.no_logs_alarm_enabled && var.log_source != "guardduty" ? 1 : 0
+  count               = var.no_logs_alarm_enabled && contains(["cloudtrail", "vpcflow"], var.log_source) ? 1 : 0
   alarm_name          = "${var.name_prefix}no-logs"
   alarm_description   = "floe got almost no log files in the last 24 hours. Check that the trail or the flow log is on and that the bucket's object events reach the queue."
   namespace           = "AWS/SQS"

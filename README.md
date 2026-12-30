@@ -93,6 +93,12 @@ their own, next to the CloudTrail one, so you can ask what else that access key 
 With `log_source = "vpcflow"` floe ingests who talked to whom in your network, whatever fields your flow logs have.
 [How to install it](docs/guide.md#vpc-flow-logs).
 
+## Load balancers and AWS WAF
+
+With `log_source = "alb"` floe ingests every request to your Application Load Balancers, and with `"waf"` every request
+that AWS WAF looked at. How to install it: [load balancers](docs/guide.md#load-balancer-access-logs),
+[WAF](docs/guide.md#aws-waf-logs).
+
 ## What to do with the table
 
 - [`examples/grafana`](examples/grafana/README.md): eleven detection rules, alerts and a dashboard. We turned

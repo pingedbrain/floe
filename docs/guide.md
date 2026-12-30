@@ -154,6 +154,45 @@ lambda_zip_path  = "floe-<tag>-lambda-arm64.zip"
 - The first file takes about 10 minutes.
 - `floe backfill` needs `--source vpcflow`.
 
+## Load balancer access logs
+
+With `log_source = "alb"`, floe puts the access logs of your Application Load Balancers in the table `alb`
+([its columns](table.md#load-balancers)): every request, who made it and what it got. It is a stack of its own too:
+
+```hcl
+log_source      = "alb"
+name_prefix     = "floe-alb-"
+glue_database   = "floe_alb"
+lambda_zip_path = "floe-<tag>-lambda-arm64.zip"
+```
+
+- **Then tell each load balancer to write to the bucket**, the `logs_bucket` output:
+  `aws elbv2 modify-load-balancer-attributes --load-balancer-arn <arn> --attributes Key=access_logs.s3.enabled,Value=true Key=access_logs.s3.bucket,Value=<logs_bucket>`.
+  In Terraform it is the `access_logs` block of `aws_lb`. The bucket takes the load balancers of its account and region.
+- **If they write to S3 already**, use `source_bucket` and `source_events`.
+- **Only the access logs of Application Load Balancers.** floe skips the ones of Network and Classic Load Balancers,
+  and the connection and health check logs, which are in the same folder.
+- AWS writes a file per load balancer node every 5 minutes, if there were requests.
+- There is no `no-logs` alarm: a load balancer that nobody calls writes nothing.
+- `floe backfill` needs `--source alb`.
+
+## AWS WAF logs
+
+With `log_source = "waf"`, floe puts the logs of your web ACLs in the table `waf` ([its columns](table.md#aws-waf)):
+
+```hcl
+log_source      = "waf"
+name_prefix     = "floe-waf-"
+glue_database   = "floe_waf"
+lambda_zip_path = "floe-<tag>-lambda-arm64.zip"
+```
+
+- **Then turn on logging in each web ACL**, with the bucket of the `logs_bucket` output:
+  `aws wafv2 put-logging-configuration --logging-configuration ResourceArn=<web-acl-arn>,LogDestinationConfigs=arn:aws:s3:::<logs_bucket>`.
+  AWS charges for the logs it delivers.
+- **If they write to S3 already**, use `source_bucket` and `source_events`.
+- There is no `no-logs` alarm. `floe backfill` needs `--source waf`.
+
 ## KMS and other accounts
 
 - `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account

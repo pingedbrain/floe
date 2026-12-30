@@ -118,3 +118,24 @@ WHERE v.event_time >= current_timestamp - interval '7' day
 GROUP BY 1, 2, 3, 4, 5, 6
 ORDER BY bytes DESC
 LIMIT 200;
+
+-- Load balancers (log_source = "alb", see docs/guide.md). Table: floe_alb.alb.
+
+-- 11. Who looks for what is not there: addresses with many 4xx today
+SELECT client_ip, count(*) AS requests, count(DISTINCT split_part(request_line, ' ', 2)) AS urls,
+       max(user_agent) AS a_user_agent
+FROM floe_alb.alb
+WHERE event_time >= current_date AND elb_status_code BETWEEN 400 AND 499
+GROUP BY 1
+ORDER BY requests DESC
+LIMIT 50;
+
+-- AWS WAF (log_source = "waf", see docs/guide.md). Table: floe_waf.waf.
+
+-- 12. What the rules blocked in the last day
+SELECT terminating_rule_id, country, client_ip, count(*) AS requests
+FROM floe_waf.waf
+WHERE event_time >= current_timestamp - interval '1' day AND action = 'BLOCK'
+GROUP BY 1, 2, 3
+ORDER BY requests DESC
+LIMIT 50;

@@ -1,7 +1,8 @@
-use arrow_array::cast::AsArray;
-use arrow_array::types::{Int32Type, Int64Type, TimestampMicrosecondType};
-use arrow_array::{Array, RecordBatch};
-use floe_cloudtrail::{CoreError, RowContext, Source};
+mod common;
+
+use arrow_array::RecordBatch;
+use common::{ctx, value};
+use floe_cloudtrail::{CoreError, Source};
 
 /// The default format, with the example records of the AWS documentation.
 const DEFAULT: &str = "\
@@ -10,33 +11,8 @@ version account-id interface-id srcaddr dstaddr srcport dstport protocol packets
 2 123456789010 eni-1235b8ca123456789 - - - - - - - 1431280876 1431280934 - NODATA
 ";
 
-fn ctx() -> RowContext {
-    RowContext {
-        source_key: "k".into(),
-        ingested_at_us: 7,
-    }
-}
-
 fn parse(file: &str) -> Result<RecordBatch, CoreError> {
     Source::VpcFlow.parse(file.as_bytes(), &ctx())
-}
-
-/// Any column as text, None for NULL.
-fn value(batch: &RecordBatch, column: &str, row: usize) -> Option<String> {
-    let values = batch.column_by_name(column).unwrap();
-    if values.is_null(row) {
-        return None;
-    }
-    use arrow_schema::DataType::*;
-    Some(match values.data_type() {
-        Int32 => values.as_primitive::<Int32Type>().value(row).to_string(),
-        Int64 => values.as_primitive::<Int64Type>().value(row).to_string(),
-        Timestamp(..) => values
-            .as_primitive::<TimestampMicrosecondType>()
-            .value(row)
-            .to_string(),
-        _ => values.as_string::<i32>().value(row).to_string(),
-    })
 }
 
 #[test]

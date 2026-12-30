@@ -296,6 +296,32 @@ async fn guardduty_findings_are_found_next_to_a_trail_and_ingested() {
     assert_eq!(run().await.unwrap().missing, 0);
 }
 
+/// WAF puts the days under the name of the web ACL, one folder deeper than the others.
+#[tokio::test]
+#[ignore]
+async fn waf_logs_are_found_under_each_web_acl() {
+    let now = later();
+    let bucket = Bucket::new().await;
+    for acl in ["one", "two"] {
+        let file = key(now, 0, "a").replace(
+            "/CloudTrail/us-east-1/",
+            &format!("/WAFLogs/us-east-1/{acl}/"),
+        );
+        bucket.put(&file.replace(".json.gz", ".log.gz"), b"x").await;
+    }
+    let deadline = SystemTime::now() + Duration::from_secs(300);
+    for prefix in [
+        "AWSLogs/".to_string(),
+        format!("{ACCOUNT}WAFLogs/us-east-1/"),
+    ] {
+        let mut req = bucket.request(&prefix);
+        req.source = Source::Waf;
+        let (ledger, queue) = (MemoryLedger::default(), Capture::default());
+        let run = reconcile::run(&bucket.s3, &ledger, &queue, &req, now, deadline, false);
+        assert_eq!(run.await.unwrap().missing, 2, "{prefix}");
+    }
+}
+
 struct DownLedger;
 
 #[async_trait]

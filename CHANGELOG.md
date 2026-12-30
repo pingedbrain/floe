@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **VPC Flow Logs.** With `log_source = "vpcflow"` a floe stack ingests flow logs in plain text, with any fields in any order. `flow_log_vpc_ids` makes the flow logs. See [the guide](docs/guide.md#vpc-flow-logs) and [the columns](docs/table.md#vpc-flow-logs).
-- `floe backfill --source vpcflow`.
+- **Access logs of Application Load Balancers**, with `log_source = "alb"`. See [the guide](docs/guide.md#load-balancer-access-logs) and [the columns](docs/table.md#load-balancers).
+- **AWS WAF logs**, with `log_source = "waf"`. See [the guide](docs/guide.md#aws-waf-logs) and [the columns](docs/table.md#aws-waf).
+- `floe backfill --source vpcflow`, `alb` and `waf`.
 
 ## [0.4.0] - 2026-12-28
 
