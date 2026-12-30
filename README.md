@@ -1,6 +1,8 @@
 # floe
 
-**AWS leaves your CloudTrail logs in thousands of files. floe makes them one table.**
+**AWS leaves your logs in thousands of files. floe makes them tables.**
+
+CloudTrail, GuardDuty, VPC Flow Logs, load balancers, AWS WAF, DNS queries and S3 access logs.
 
 [![Loose blocks of ice freeze into one sheet, and one block answers a query](docs/floe.gif)](https://lisandropintos.dev/floe/)
 
@@ -23,7 +25,7 @@ WHERE  event_name IN ('StopLogging', 'DeleteTrail');
 - **Every field is there.** Typed columns for what people filter on, and the rest in `_floe_extra`
   ([the table](docs/table.md)).
 
-> **Pre-release (0.4.0).** It has not run in anyone's production yet. The [limits](docs/limits.md) say what was
+> **Pre-release (0.5.0).** It has not run in anyone's production yet. The [limits](docs/limits.md) say what was
 > tested in AWS and what was not.
 
 ## Quickstart
@@ -31,14 +33,14 @@ WHERE  event_name IN ('StopLogging', 'DeleteTrail');
 You need Terraform 1.9 or later, the [GitHub CLI](https://cli.github.com) and AWS credentials.
 
 ```bash
-git clone --branch v0.4.0 https://github.com/pingedbrain/floe
+git clone --branch v0.5.0 https://github.com/pingedbrain/floe
 cd floe/deploy/terraform
-gh release download v0.4.0 -R pingedbrain/floe -p '*lambda-arm64.zip'
+gh release download v0.5.0 -R pingedbrain/floe -p '*lambda-arm64.zip'
 
 cat > terraform.tfvars <<'END'
 region          = "us-east-2"
 create_trail    = true
-lambda_zip_path = "floe-v0.4.0-lambda-arm64.zip"
+lambda_zip_path = "floe-v0.5.0-lambda-arm64.zip"
 # trail_multi_region  = true   # every region, and IAM
 # alarm_sns_topic_arn = "arn:aws:sns:us-east-2:123456789012:my-topic"
 END

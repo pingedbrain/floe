@@ -194,8 +194,8 @@ connection. AWS writes these logs on a best-effort basis: some requests may not 
 A column is NULL when the file has a `-` for it. Fields that AWS adds after these are in `_floe_extra` by their position,
 as `field_37`.
 
-The client writes the request line and the user agent, and can put anything there. When a line cannot be told apart
-because of that, its row has the columns up to `sent_bytes`, and the whole line is in `_floe_extra`:
+The client writes the request line and the user agent, and can put anything there. AWS writes a quote as `\x22` and a byte
+that is not ASCII as `\xC3`, and floe leaves them so. If a line cannot be told apart all the same, its row has the columns up to `sent_bytes`, and the whole line is in `_floe_extra`:
 `json_extract_scalar(_floe_extra, '$.line')`. Bytes that are not UTF-8 become U+FFFD.
 
 "Access log" is the name of the

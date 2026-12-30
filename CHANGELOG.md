@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+Five more sources: VPC Flow Logs, load balancers, AWS WAF, DNS queries and S3 access logs.
+
+Tried in AWS on 30 Dec 2026 with a new stack per source: every value in the tables was the one in the files, before and after the daily maintenance. Not tried: busy traffic, and the upgrade of a running 0.4. The [limits](docs/limits.md) have the detail.
+
 ### Added
 
 - **VPC Flow Logs.** With `log_source = "vpcflow"` a floe stack ingests flow logs in plain text, with any fields in any order. `flow_log_vpc_ids` makes the flow logs. See [the guide](docs/guide.md#vpc-flow-logs) and [the columns](docs/table.md#vpc-flow-logs).
@@ -17,6 +23,10 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A log file that is several gzip files in a row is read whole. It was an error, and AWS writes the access logs of a load balancer that way.
+
+### Upgrade from 0.4
+
+Change `lambda_zip_path` to the new zip and run `terraform apply`. The table, the ledger and the queues stay.
 
 ## [0.4.0] - 2026-12-28
 
