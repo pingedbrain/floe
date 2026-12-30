@@ -137,6 +137,13 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
         let key = format!("AWSLogs/123456789012/WAFLogs/us-east-1/{acl}/2026/12/17/10/05/a.log.gz");
         put(&key, gzip(b"")).await;
     }
+    // S3 access logs have a folder per bucket, and none that says what they are.
+    for logged in ["web", "data"] {
+        let key = format!(
+            "AWSLogs/123456789012/us-east-1/{logged}/2026/12/17/2026-12-17-10-05-00-0A1B2C3D4E5F6789"
+        );
+        put(&key, b"".to_vec()).await;
+    }
 
     let s3 = s3_client(Some(ENDPOINT)).await;
     let args = BackfillArgs {
@@ -182,6 +189,12 @@ async fn backfill_sends_each_object_once_and_ingest_is_exact() {
     assert_eq!((found.region_folders, found.to_send), (1, 1));
     let requests = BackfillArgs {
         source: Source::Waf,
+        ..args.clone()
+    };
+    let found = backfill::scan(&s3, &requests).await.unwrap();
+    assert_eq!((found.region_folders, found.to_send), (2, 2));
+    let requests = BackfillArgs {
+        source: Source::S3Access,
         ..args.clone()
     };
     let found = backfill::scan(&s3, &requests).await.unwrap();

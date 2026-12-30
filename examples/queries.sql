@@ -139,3 +139,23 @@ WHERE event_time >= current_timestamp - interval '1' day AND action = 'BLOCK'
 GROUP BY 1, 2, 3
 ORDER BY requests DESC
 LIMIT 50;
+
+-- DNS queries (log_source = "dns", see docs/guide.md). Table: floe_dns.dns.
+
+-- 13. Machines that ask for many names that do not exist: malware that looks for its server does this
+SELECT instance_id, srcaddr, count(DISTINCT query_name) AS names, min(query_name) AS a_name
+FROM floe_dns.dns
+WHERE event_time >= current_timestamp - interval '1' day AND rcode = 'NXDOMAIN'
+GROUP BY 1, 2
+ORDER BY names DESC
+LIMIT 50;
+
+-- S3 access logs (log_source = "s3access", see docs/guide.md). Table: floe_s3access.s3access.
+
+-- 14. Who took the most data out of the buckets this week
+SELECT bucket, requester, remote_ip, count(*) AS objects, sum(bytes_sent) AS bytes
+FROM floe_s3access.s3access
+WHERE event_time >= current_timestamp - interval '7' day AND operation = 'REST.GET.OBJECT'
+GROUP BY 1, 2, 3
+ORDER BY bytes DESC
+LIMIT 50;

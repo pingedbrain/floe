@@ -253,3 +253,68 @@ pub fn waf_schema() -> SchemaRef {
         field("_floe_extra", DataType::Utf8, true, 27),
     ]))
 }
+
+/// Arrow schema of the `s3access` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a request to
+/// a bucket. After `event_time`, the columns have the order of the fields of a line.
+pub fn s3access_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("event_time", timestamp(), false, 1),
+        field("bucket_owner", DataType::Utf8, true, 2),
+        field("bucket", DataType::Utf8, true, 3),
+        field("remote_ip", DataType::Utf8, true, 4),
+        field("requester", DataType::Utf8, true, 5),
+        field("request_id", DataType::Utf8, true, 6),
+        field("operation", DataType::Utf8, true, 7),
+        field("key", DataType::Utf8, true, 8),
+        field("request_uri", DataType::Utf8, true, 9),
+        field("http_status", DataType::Int32, true, 10),
+        field("error_code", DataType::Utf8, true, 11),
+        field("bytes_sent", DataType::Int64, true, 12),
+        field("object_size", DataType::Int64, true, 13),
+        field("total_time", DataType::Int64, true, 14),
+        field("turn_around_time", DataType::Int64, true, 15),
+        field("referer", DataType::Utf8, true, 16),
+        field("user_agent", DataType::Utf8, true, 17),
+        field("version_id", DataType::Utf8, true, 18),
+        field("host_id", DataType::Utf8, true, 19),
+        field("signature_version", DataType::Utf8, true, 20),
+        field("cipher_suite", DataType::Utf8, true, 21),
+        field("authentication_type", DataType::Utf8, true, 22),
+        field("host_header", DataType::Utf8, true, 23),
+        field("tls_version", DataType::Utf8, true, 24),
+        field("access_point_arn", DataType::Utf8, true, 25),
+        field("acl_required", DataType::Utf8, true, 26),
+        field("source_region", DataType::Utf8, true, 27),
+        field("_floe_source_key", DataType::Utf8, false, 28),
+        field("_floe_ingested_at", timestamp(), false, 29),
+        field("_floe_extra", DataType::Utf8, true, 30),
+    ]))
+}
+
+/// Arrow schema of the `dns` table, with its Iceberg ids as in `cloudtrail_schema`. A row is a DNS query that
+/// a VPC made to the Route 53 Resolver.
+pub fn dns_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        field("event_time", timestamp(), false, 1),
+        field("version", DataType::Utf8, true, 2),
+        field("account_id", DataType::Utf8, true, 3),
+        field("aws_region", DataType::Utf8, true, 4),
+        field("vpc_id", DataType::Utf8, true, 5),
+        field("instance_id", DataType::Utf8, true, 6),
+        field("query_name", DataType::Utf8, true, 7),
+        field("query_type", DataType::Utf8, true, 8),
+        field("query_class", DataType::Utf8, true, 9),
+        field("rcode", DataType::Utf8, true, 10),
+        field("answers", DataType::Utf8, true, 11),
+        field("srcaddr", DataType::Utf8, true, 12),
+        field("srcport", DataType::Int32, true, 13),
+        field("transport", DataType::Utf8, true, 14),
+        field("srcids", DataType::Utf8, true, 15),
+        field("firewall_rule_action", DataType::Utf8, true, 16),
+        field("firewall_rule_group_id", DataType::Utf8, true, 17),
+        field("firewall_domain_list_id", DataType::Utf8, true, 18),
+        field("_floe_source_key", DataType::Utf8, false, 19),
+        field("_floe_ingested_at", timestamp(), false, 20),
+        field("_floe_extra", DataType::Utf8, true, 21),
+    ]))
+}

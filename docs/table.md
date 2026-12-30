@@ -1,8 +1,9 @@
 # The tables
 
 What you can rely on when you query floe's tables or build on top of them. This is about `cloudtrail`.
-[GuardDuty findings](#guardduty), [VPC Flow Logs](#vpc-flow-logs), [load balancer access logs](#load-balancers) and
-[AWS WAF logs](#aws-waf) have a section each, and the same promises.
+[GuardDuty findings](#guardduty), [VPC Flow Logs](#vpc-flow-logs), [load balancer access logs](#load-balancers),
+[AWS WAF logs](#aws-waf), [DNS queries](#dns-queries) and [S3 access logs](#s3-access-logs) have a section each, and the
+same promises.
 
 - **One row per CloudTrail event**, in the Iceberg table `cloudtrail` (setting `table_name`) of the Glue
   database `floe` (setting `glue_database`).
@@ -282,3 +283,82 @@ that say JSON have the original text. Bytes that are not UTF-8 become U+FFFD.
 | `_floe_source_key` | string | The S3 key of the file that the request came in |
 | `_floe_ingested_at` | timestamp | When floe first took that file |
 | `_floe_extra` | string (JSON) | Every other field, at the place it had. NULL when there is none |
+
+## DNS queries
+
+With `log_source = "dns"`, the table is `dns`. **A row is a DNS query** that something in a VPC made to the Route 53
+Resolver. The Resolver only logs unique queries: the ones it answers from its cache are not there.
+
+"Query log" is the name of the
+[field](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs-format.html). Only `event_time` and
+the first two `_floe_` columns are never NULL.
+
+| Column | Type | Query log |
+|---|---|---|
+| `event_time` | timestamp | `query_timestamp`, to the second. The table is partitioned by its day |
+| `version` | string | `version` |
+| `account_id` | string | `account_id` |
+| `aws_region` | string | `region` |
+| `vpc_id` | string | `vpc_id` |
+| `instance_id` | string | `srcids.instance`: the machine that asked. A copy |
+| `query_name` | string | `query_name`, with a dot at the end |
+| `query_type` | string | `query_type` |
+| `query_class` | string | `query_class` |
+| `rcode` | string | `rcode`: `NOERROR`, `NXDOMAIN`... |
+| `answers` | string (JSON) | `answers` |
+| `srcaddr` | string | `srcaddr` |
+| `srcport` | int | `srcport` |
+| `transport` | string | `transport` |
+| `srcids` | string (JSON) | `srcids` |
+| `firewall_rule_action` | string | `firewall_rule_action`: `ALERT` or `BLOCK`, when a rule of DNS Firewall matched |
+| `firewall_rule_group_id` | string | `firewall_rule_group_id` |
+| `firewall_domain_list_id` | string | `firewall_domain_list_id` |
+| `_floe_source_key` | string | The S3 key of the file that the query came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | Every other field. NULL when there is none |
+
+## S3 access logs
+
+With `log_source = "s3access"`, the table is `s3access`. **A row is a request to a bucket** that has server access logging
+on. AWS writes these logs on a best-effort basis: a request can be missing, or be there twice.
+
+The client writes the request URI, the referer and the user agent, and S3 leaves the quotes in them as they are. When a
+line cannot be told apart because of that, its row has the columns up to `key`, and the whole line is in `_floe_extra`:
+`json_extract_scalar(_floe_extra, '$.line')`. Bytes that are not UTF-8 become U+FFFD. Fields that AWS adds after these are
+in `_floe_extra` by their position, as `field_28`.
+
+"Access log" is the name of the [field](https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html). Only
+`event_time` and the first two `_floe_` columns are never NULL.
+
+| Column | Type | Access log |
+|---|---|---|
+| `event_time` | timestamp | Time, to the second. The table is partitioned by its day |
+| `bucket_owner` | string | Bucket Owner |
+| `bucket` | string | Bucket |
+| `remote_ip` | string | Remote IP |
+| `requester` | string | Requester: an IAM ARN or a canonical user. NULL when nobody signed the request |
+| `request_id` | string | Request ID |
+| `operation` | string | Operation: `REST.GET.OBJECT` for example |
+| `key` | string | Key, encoded as S3 writes it |
+| `request_uri` | string | Request-URI |
+| `http_status` | int | HTTP status |
+| `error_code` | string | Error Code |
+| `bytes_sent` | bigint | Bytes Sent |
+| `object_size` | bigint | Object Size |
+| `total_time` | bigint | Total Time, in milliseconds |
+| `turn_around_time` | bigint | Turn-Around Time, in milliseconds |
+| `referer` | string | Referer |
+| `user_agent` | string | User-Agent |
+| `version_id` | string | Version Id |
+| `host_id` | string | Host Id |
+| `signature_version` | string | Signature Version |
+| `cipher_suite` | string | Cipher Suite |
+| `authentication_type` | string | Authentication Type |
+| `host_header` | string | Host Header |
+| `tls_version` | string | TLS version |
+| `access_point_arn` | string | Access Point ARN |
+| `acl_required` | string | aclRequired |
+| `source_region` | string | Source region |
+| `_floe_source_key` | string | The S3 key of the file that the request came in |
+| `_floe_ingested_at` | timestamp | When floe first took that file |
+| `_floe_extra` | string (JSON) | What has no column. NULL when there is nothing |

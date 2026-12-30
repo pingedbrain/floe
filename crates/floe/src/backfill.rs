@@ -58,7 +58,7 @@ pub struct BackfillArgs {
     /// Bucket that holds the logs.
     #[arg(long)]
     pub bucket: String,
-    /// Which logs: cloudtrail, guardduty, vpcflow, alb or waf. The same as the stack that has the queue.
+    /// Which logs: cloudtrail, guardduty, vpcflow, alb, waf, dns or s3access. The same as the stack that has the queue.
     #[arg(long, default_value = "cloudtrail")]
     pub source: Source,
     /// Root of the layout: AWSLogs/ for the usual layout, or your own prefix.
@@ -463,6 +463,18 @@ pub async fn region_folders(
     if !root.is_empty() && !root.ends_with('/') {
         root.push('/');
     }
+    if args.source == Source::S3Access {
+        let folders = s3_access_folders(s3, &args.bucket, &root, scan).await?;
+        if folders.is_empty() {
+            return Err(BackfillError::Usage(format!(
+                "no S3 access logs with a folder per day under s3://{}/{root}. --prefix is the \
+                 TargetPrefix of the logging configuration (default AWSLogs/). Nothing was sent.",
+                args.bucket
+            )));
+        }
+        scan.region_folders = folders.len() as u64;
+        return Ok(folders);
+    }
     let children = list_prefixes(s3, &args.bucket, &root, scan).await?;
     if prefix_is_account_folder(args.source, &children) {
         return Err(BackfillError::Usage(format!(
@@ -494,6 +506,36 @@ pub async fn region_folders(
     let folders = day_roots(s3, args.source, &args.bucket, regions, scan).await?;
     scan.region_folders = folders.len() as u64;
     Ok(folders)
+}
+
+/// The folders of S3 access logs that hold the days: `<prefix><account>/<region>/<bucket>/`. The prefix can
+/// also be one of these folders.
+pub async fn s3_access_folders(
+    s3: &S3,
+    bucket: &str,
+    prefix: &str,
+    scan: &mut Scan,
+) -> Result<Vec<String>, BackfillError> {
+    let is_year = |folder: &String| {
+        let name = folder.trim_end_matches('/').rsplit('/').next();
+        name.is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut found = Vec::new();
+    let mut level = vec![prefix.to_string()];
+    // The prefix, the accounts, the regions and the buckets.
+    for _ in 0..4 {
+        let mut below = Vec::new();
+        for folder in level {
+            let children = list_prefixes(s3, bucket, &folder, scan).await?;
+            if children.iter().any(is_year) {
+                found.push(folder);
+            } else {
+                below.extend(children);
+            }
+        }
+        level = below;
+    }
+    Ok(found)
 }
 
 /// The folders that hold the days: the region folders, or the ones right under them.

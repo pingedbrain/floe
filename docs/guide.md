@@ -193,6 +193,50 @@ lambda_zip_path = "floe-<tag>-lambda-arm64.zip"
 - **If they write to S3 already**, use `source_bucket` and `source_events`.
 - There is no `no-logs` alarm. `floe backfill` needs `--source waf`.
 
+## DNS query logs
+
+With `log_source = "dns"`, floe puts the queries that your VPCs make to the Route 53 Resolver in the table `dns`
+([its columns](table.md#dns-queries)):
+
+```hcl
+log_source      = "dns"
+name_prefix     = "floe-dns-"
+glue_database   = "floe_dns"
+lambda_zip_path = "floe-<tag>-lambda-arm64.zip"
+```
+
+- **Then make a query logging configuration** (Route 53, Resolver, Query logging) with the bucket of the `logs_bucket`
+  output, and associate your VPCs with it. AWS charges for the logs it delivers.
+- **If they write to S3 already**, use `source_bucket` and `source_events`.
+- There is no `no-logs` alarm. `floe backfill` needs `--source dns`.
+
+## S3 access logs
+
+With `log_source = "s3access"`, floe puts the server access logs of your buckets in the table `s3access`
+([its columns](table.md#s3-access-logs)): who read what.
+
+```hcl
+log_source      = "s3access"
+name_prefix     = "floe-s3-"
+glue_database   = "floe_s3access"
+lambda_zip_path = "floe-<tag>-lambda-arm64.zip"
+```
+
+- **Then turn on server access logging in each bucket**, with the bucket of the `logs_bucket` output, the prefix
+  `AWSLogs/` and **date-based partitioning**, which is not the default:
+
+  ```bash
+  aws s3api put-bucket-logging --bucket <your-bucket> --bucket-logging-status '{"LoggingEnabled": {
+    "TargetBucket": "<logs_bucket>", "TargetPrefix": "AWSLogs/",
+    "TargetObjectKeyFormat": {"PartitionedPrefix": {"PartitionDateSource": "DeliveryTime"}}}}'
+  ```
+- **floe skips logs without a folder per day.** With `DeliveryTime` the daily check finds late files. With `EventTime` it
+  misses the ones that arrive after `reconcile_lookback_days`, if S3 did not notify them.
+- Do not log the requests to the bucket that receives the logs: each file would make another.
+- **If they write to S3 already**, use `source_bucket`, `source_events` and `source_prefix`, which is their prefix.
+- S3 takes up to a few hours to write them, for free. There is no `no-logs` alarm.
+- `floe backfill` needs `--source s3access`, and `--prefix` if it is not `AWSLogs/`.
+
 ## KMS and other accounts
 
 - `source_kms_key_arn`: the Lambda role gets `kms:Decrypt` on that key only. A key in another account

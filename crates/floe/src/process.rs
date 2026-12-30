@@ -1,6 +1,7 @@
 //! One S3 object = one claim and its Parquet files. The handler commits a whole SQS batch in
 //! one `fast_append`, then completes each object; `process_object` does one object alone. With
 //! `FLOE_MERGE_BELOW_KB`, small objects of a batch share their Parquet files.
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -282,7 +283,7 @@ pub async fn prepare_object(
         return Ok(Prepared::Done(Outcome::Duplicate(DupReason::Superseded)));
     };
 
-    let permits = deps.memory.acquire_many(unzipped_kb(&body));
+    let permits = deps.memory.acquire_many(unzipped_kb(deps.source, &body));
     let _permit = permits.await.expect("the semaphore is never closed");
     let parts = parse(deps.source, layout, &body, key, ingested_at_us)?;
     let rows = row_count(&parts);
@@ -366,7 +367,10 @@ pub async fn prepare_merged(
         read.push((i, ingested_at_us, body?.ok_or(superseded)?));
     }
 
-    let kb: u64 = read.iter().map(|(_, _, b)| unzipped_kb(b) as u64).sum();
+    let kb: u64 = read
+        .iter()
+        .map(|(_, _, b)| unzipped_kb(deps.source, b) as u64)
+        .sum();
     if kb > deps.memory_permits as u64 {
         return Err(ProcessError::NotMerged(
             "together they do not fit in memory",
@@ -425,12 +429,16 @@ async fn fetch(
     let body = object.body.collect().await;
     let body = body.map_err(|e| ProcessError::S3(e.to_string()))?;
     let body = body.into_bytes();
-    fits(unzipped_kb(&body) as u64)?;
+    fits(unzipped_kb(deps.source, &body) as u64)?;
     Ok(Some(body))
 }
 
-fn unzipped_kb(body: &[u8]) -> u32 {
-    (unzipped_size(body) / 1024).max(1) as u32
+fn unzipped_kb(source: Source, body: &[u8]) -> u32 {
+    let size = match source.is_gzip() {
+        true => unzipped_size(body),
+        false => body.len(),
+    };
+    (size / 1024).max(1) as u32
 }
 
 /// The rows of an object by day. An unpartitioned table has one part.
@@ -441,14 +449,17 @@ fn parse(
     key: &str,
     ingested_at_us: i64,
 ) -> Result<Vec<(i32, RecordBatch)>, floe_cloudtrail::CoreError> {
-    let json = gunzip(body)?;
+    let file = match source.is_gzip() {
+        true => Cow::Owned(gunzip(body)?),
+        false => Cow::Borrowed(body),
+    };
     let ctx = RowContext {
         source_key: key.to_string(),
         ingested_at_us,
     };
     match layout {
-        Layout::Unpartitioned => Ok(vec![(0, source.parse(&json, &ctx)?)]),
-        Layout::Day => source.parse_by_day(&json, &ctx),
+        Layout::Unpartitioned => Ok(vec![(0, source.parse(&file, &ctx)?)]),
+        Layout::Day => source.parse_by_day(&file, &ctx),
     }
 }
 

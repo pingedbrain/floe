@@ -93,11 +93,14 @@ their own, next to the CloudTrail one, so you can ask what else that access key 
 With `log_source = "vpcflow"` floe ingests who talked to whom in your network, whatever fields your flow logs have.
 [How to install it](docs/guide.md#vpc-flow-logs).
 
-## Load balancers and AWS WAF
+## Load balancers, AWS WAF, DNS and S3 access
 
-With `log_source = "alb"` floe ingests every request to your Application Load Balancers, and with `"waf"` every request
-that AWS WAF looked at. How to install it: [load balancers](docs/guide.md#load-balancer-access-logs),
-[WAF](docs/guide.md#aws-waf-logs).
+Each one is a value of `log_source` and a table of its own:
+
+- [`alb`](docs/guide.md#load-balancer-access-logs): every request to your Application Load Balancers.
+- [`waf`](docs/guide.md#aws-waf-logs): every request that AWS WAF looked at, and the rule that stopped it.
+- [`dns`](docs/guide.md#dns-query-logs): every name that your VPCs asked for.
+- [`s3access`](docs/guide.md#s3-access-logs): who read what in your buckets.
 
 ## What to do with the table
 

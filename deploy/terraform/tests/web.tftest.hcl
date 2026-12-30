@@ -1,4 +1,4 @@
-# Plan-time checks for log_source = "alb" and "waf". No AWS: the provider is mocked.
+# Plan-time checks for the sources that write to the bucket on their own. No AWS: the provider is mocked.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -56,6 +56,36 @@ run "web_acls_can_write" {
   assert {
     condition     = length(data.aws_iam_policy_document.writer_bucket["waf"].statement) == 2 && length(aws_s3_bucket_policy.writer) == 1
     error_message = "log delivery reads the bucket's ACL and writes"
+  }
+}
+
+run "dns_query_logs_can_be_written" {
+  command = plan
+
+  variables {
+    log_source = "dns"
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.writer_bucket["dns"].statement) == 2 && length(aws_s3_bucket_policy.writer) == 1
+    error_message = "log delivery reads the bucket's ACL and writes"
+  }
+}
+
+run "buckets_can_log_their_requests" {
+  command = plan
+
+  variables {
+    log_source = "s3access"
+  }
+
+  assert {
+    condition     = one(one(data.aws_iam_policy_document.writer_bucket["s3access"].statement).principals).identifiers == toset(["logging.s3.amazonaws.com"])
+    error_message = "the bucket lets S3 write its access logs, and nothing else"
+  }
+  assert {
+    condition     = one(one(one(data.aws_iam_policy_document.writer_bucket["s3access"].statement).condition).values) == "123456789012"
+    error_message = "only the buckets of this account"
   }
 }
 

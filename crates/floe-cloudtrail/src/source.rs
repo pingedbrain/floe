@@ -5,9 +5,12 @@ use arrow_schema::SchemaRef;
 
 use crate::error::CoreError;
 use crate::parse::{RowContext, build, by_day, records};
-use crate::schema::{alb_schema, cloudtrail_schema, guardduty_schema, vpcflow_schema, waf_schema};
+use crate::schema::{
+    alb_schema, cloudtrail_schema, dns_schema, guardduty_schema, s3access_schema, vpcflow_schema,
+    waf_schema,
+};
 use crate::vpcflow;
-use crate::{alb, guardduty, waf};
+use crate::{alb, dns, guardduty, s3access, waf};
 
 /// An AWS log that floe knows how to read. Each one has a table of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -21,6 +24,10 @@ pub enum Source {
     Alb,
     /// AWS WAF logs.
     Waf,
+    /// Route 53 Resolver query logs.
+    Dns,
+    /// S3 server access logs, with a folder per day (`PartitionedPrefix`).
+    S3Access,
 }
 
 impl FromStr for Source {
@@ -33,8 +40,10 @@ impl FromStr for Source {
             "vpcflow" => Ok(Self::VpcFlow),
             "alb" => Ok(Self::Alb),
             "waf" => Ok(Self::Waf),
+            "dns" => Ok(Self::Dns),
+            "s3access" => Ok(Self::S3Access),
             other => Err(format!(
-                "must be cloudtrail, guardduty, vpcflow, alb or waf, got {other}"
+                "must be cloudtrail, guardduty, vpcflow, alb, waf, dns or s3access, got {other}"
             )),
         }
     }
@@ -42,7 +51,8 @@ impl FromStr for Source {
 
 impl Source {
     /// The folder of its files in the bucket: `AWSLogs/<account>/<folder>/<region>/YYYY/MM/DD/`. WAF has the
-    /// name of the web ACL after the region: `folder_per_name`.
+    /// name of the web ACL after the region: `folder_per_name`. S3 access logs have no folder of their own:
+    /// `<prefix><account>/<region>/<bucket>/YYYY/MM/DD/`.
     pub fn folder(self) -> &'static str {
         match self {
             Self::CloudTrail => "CloudTrail",
@@ -50,6 +60,9 @@ impl Source {
             Self::VpcFlow => "vpcflowlogs",
             Self::Alb => "elasticloadbalancing",
             Self::Waf => "WAFLogs",
+            // The VPC is in the place of the region.
+            Self::Dns => "vpcdnsquerylogs",
+            Self::S3Access => "",
         }
     }
 
@@ -58,20 +71,41 @@ impl Source {
         self == Self::Waf
     }
 
-    /// Whether a file in its folder is one of its own, by name.
-    pub fn owns(self, file_name: &str) -> bool {
+    /// Whether an object is one of its files, by whole path segments, never by substring.
+    pub fn owns(self, key: &str) -> bool {
+        let segments: Vec<&str> = key.split('/').collect();
+        let name = segments.last().copied().unwrap_or_default();
+        let in_folder = segments.contains(&self.folder());
         match self {
-            Self::CloudTrail => file_name.ends_with(".json.gz"),
-            Self::GuardDuty => file_name.ends_with(".jsonl.gz"),
-            Self::VpcFlow | Self::Waf => file_name.ends_with(".log.gz"),
+            Self::CloudTrail => in_folder && name.ends_with(".json.gz"),
+            Self::GuardDuty => in_folder && name.ends_with(".jsonl.gz"),
+            Self::VpcFlow | Self::Waf | Self::Dns => in_folder && name.ends_with(".log.gz"),
             // The same folder has the logs of Network Load Balancers (`_net.`), and the connection and health
             // check logs, which say so before the account: `conn_log_`, `health_check_log_`.
             Self::Alb => {
-                file_name.ends_with(".log.gz")
-                    && file_name.contains("_app.")
-                    && file_name.starts_with(|c: char| c.is_ascii_digit())
+                in_folder
+                    && name.ends_with(".log.gz")
+                    && name.contains("_app.")
+                    && name.starts_with(|c: char| c.is_ascii_digit())
             }
+            // `<account>/<region>/<bucket>/2026/12/30/2026-12-30-18-05-12-<letters and digits>`
+            Self::S3Access => match segments.as_slice() {
+                [.., account, _, _, year, month, day, name] => {
+                    let date = format!("{year}-{month}-{day}-");
+                    account.len() == 12
+                        && date.len() == 11
+                        && name
+                            .strip_prefix(&date)
+                            .is_some_and(|rest| rest.len() > 9 && !rest.contains('.'))
+                }
+                _ => false,
+            },
         }
+    }
+
+    /// Whether its files are gzip. The others are text as it is.
+    pub fn is_gzip(self) -> bool {
+        self != Self::S3Access
     }
 
     pub fn default_table(self) -> &'static str {
@@ -81,6 +115,8 @@ impl Source {
             Self::VpcFlow => "vpcflow",
             Self::Alb => "alb",
             Self::Waf => "waf",
+            Self::Dns => "dns",
+            Self::S3Access => "s3access",
         }
     }
 
@@ -92,6 +128,8 @@ impl Source {
             Self::VpcFlow => vpcflow_schema(),
             Self::Alb => alb_schema(),
             Self::Waf => waf_schema(),
+            Self::Dns => dns_schema(),
+            Self::S3Access => s3access_schema(),
         }
     }
 
@@ -124,6 +162,17 @@ impl Source {
                     waf::requests(&text).collect::<Result<(Vec<_>, Vec<_>), _>>()?;
                 waf::build(times, &rows, ctx)
             }
+            Self::Dns => {
+                let text = String::from_utf8_lossy(file);
+                let (times, rows) = dns::queries(&text).collect::<Result<(Vec<_>, Vec<_>), _>>()?;
+                dns::build(times, &rows, ctx)
+            }
+            Self::S3Access => {
+                let text = String::from_utf8_lossy(file);
+                let (times, rows) =
+                    s3access::requests(&text).collect::<Result<(Vec<_>, Vec<_>), _>>()?;
+                s3access::build(times, &rows, ctx)
+            }
         }
     }
 
@@ -153,6 +202,14 @@ impl Source {
             Self::Waf => by_day(
                 waf::requests(&String::from_utf8_lossy(file)),
                 |times, rows| waf::build(times, rows, ctx),
+            ),
+            Self::Dns => by_day(
+                dns::queries(&String::from_utf8_lossy(file)),
+                |times, rows| dns::build(times, rows, ctx),
+            ),
+            Self::S3Access => by_day(
+                s3access::requests(&String::from_utf8_lossy(file)),
+                |times, rows| s3access::build(times, rows, ctx),
             ),
         }
     }

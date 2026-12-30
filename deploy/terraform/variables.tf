@@ -11,12 +11,12 @@ variable "name_prefix" {
 }
 
 variable "log_source" {
-  description = "Which logs this stack ingests: cloudtrail, guardduty (the findings that GuardDuty exports to S3), vpcflow (VPC Flow Logs in plain text), alb (access logs of Application Load Balancers) or waf (AWS WAF logs). One stack per source: give the second one its own name_prefix and glue_database."
+  description = "Which logs this stack ingests: cloudtrail, guardduty (the findings that GuardDuty exports to S3), vpcflow (VPC Flow Logs in plain text), alb (access logs of Application Load Balancers), waf (AWS WAF logs), dns (Route 53 Resolver query logs) or s3access (S3 server access logs). One stack per source: give the second one its own name_prefix and glue_database."
   type        = string
   default     = "cloudtrail"
   validation {
-    condition     = contains(["cloudtrail", "guardduty", "vpcflow", "alb", "waf"], var.log_source)
-    error_message = "log_source must be cloudtrail, guardduty, vpcflow, alb or waf."
+    condition     = contains(["cloudtrail", "guardduty", "vpcflow", "alb", "waf", "dns", "s3access"], var.log_source)
+    error_message = "log_source must be cloudtrail, guardduty, vpcflow, alb, waf, dns or s3access."
   }
 }
 

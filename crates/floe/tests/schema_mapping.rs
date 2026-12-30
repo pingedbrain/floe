@@ -43,6 +43,8 @@ fn arrow_to_iceberg_keeps_every_field_id() {
     keeps_every_field_id(Source::VpcFlow, 32);
     keeps_every_field_id(Source::Alb, 40);
     keeps_every_field_id(Source::Waf, 26);
+    keeps_every_field_id(Source::Dns, 20);
+    keeps_every_field_id(Source::S3Access, 29);
 }
 
 fn keeps_every_field_id(source: Source, more_than: usize) {
@@ -82,7 +84,13 @@ fn keeps_every_field_id(source: Source, more_than: usize) {
 fn required_fields_and_event_time_type() {
     required_fields(Source::CloudTrail, "event_id");
     required_fields(Source::GuardDuty, "id");
-    for source in [Source::VpcFlow, Source::Alb, Source::Waf] {
+    for source in [
+        Source::VpcFlow,
+        Source::Alb,
+        Source::Waf,
+        Source::Dns,
+        Source::S3Access,
+    ] {
         required_fields(source, "_floe_source_key");
     }
 }

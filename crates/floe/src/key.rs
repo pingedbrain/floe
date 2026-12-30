@@ -26,9 +26,7 @@ pub fn classify(source: Source, key: &str) -> KeyClass {
         KeyClass::SkipDigest
     } else if segments.contains(&"CloudTrail-Insight") {
         KeyClass::SkipInsight
-    } else if segments.contains(&source.folder())
-        && segments.last().is_some_and(|name| source.owns(name))
-    {
+    } else if source.owns(key) {
         KeyClass::Ingest
     } else {
         KeyClass::SkipOther
@@ -183,5 +181,44 @@ mod tests {
         );
         assert_eq!(classify(Source::Waf, &key), KeyClass::Ingest);
         assert_eq!(classify(Source::Alb, &key), KeyClass::SkipOther);
+    }
+
+    #[test]
+    fn dns_logs_are_ingested() {
+        let key =
+            format!("{PREFIX}/vpcdnsquerylogs/vpc-1/2026/12/30/vpc-1_vpcdnsquerylogs_a.log.gz");
+        assert_eq!(classify(Source::Dns, &key), KeyClass::Ingest);
+        assert_eq!(classify(Source::VpcFlow, &key), KeyClass::SkipOther);
+    }
+
+    #[test]
+    fn s3_access_logs_are_told_by_their_day_and_name() {
+        let name = "2026-12-30-18-05-12-0A1B2C3D4E5F6789";
+        for (key, class) in [
+            (
+                format!("{PREFIX}/us-east-2/web/2026/12/30/{name}"),
+                KeyClass::Ingest,
+            ),
+            (
+                format!("any/123456789012/us-east-2/web/2026/12/30/{name}"),
+                KeyClass::Ingest,
+            ),
+            // Without a folder per day.
+            (format!("logs/{name}"), KeyClass::SkipOther),
+            (
+                format!("{PREFIX}/us-east-2/web/2026/12/29/{name}"),
+                KeyClass::SkipOther,
+            ),
+            (
+                format!("{PREFIX}/us-east-2/web/2026/12/30/{name}.gz"),
+                KeyClass::SkipOther,
+            ),
+            (
+                format!("{PREFIX}/CloudTrail/us-east-1/2026/12/30/a.json.gz"),
+                KeyClass::SkipOther,
+            ),
+        ] {
+            assert_eq!(classify(Source::S3Access, &key), class, "{key}");
+        }
     }
 }

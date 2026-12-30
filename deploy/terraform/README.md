@@ -1,6 +1,6 @@
 # floe: deploy/terraform
 
-Plain Terraform (no terraspace). Creates the ingest path for one source, CloudTrail or, with `log_source`, [GuardDuty findings](../../docs/guide.md#guardduty-findings), [VPC Flow Logs](../../docs/guide.md#vpc-flow-logs), [load balancer access logs](../../docs/guide.md#load-balancer-access-logs) or [AWS WAF logs](../../docs/guide.md#aws-waf-logs):
+Plain Terraform (no terraspace). Creates the ingest path for one source, CloudTrail or, with `log_source`, [GuardDuty findings](../../docs/guide.md#guardduty-findings), [VPC Flow Logs](../../docs/guide.md#vpc-flow-logs), [load balancer access logs](../../docs/guide.md#load-balancer-access-logs), [AWS WAF logs](../../docs/guide.md#aws-waf-logs), [DNS query logs](../../docs/guide.md#dns-query-logs) or [S3 access logs](../../docs/guide.md#s3-access-logs):
 
 Source bucket (created, or yours: see below) → object events (S3 notification, SNS or EventBridge) → SQS (+ DLQ, maxReceiveCount 5) → Lambda `floe-ingest` (arm64, `provided.al2023`, `ReportBatchItemFailures`) → DynamoDB ledger (no TTL) + Glue Iceberg table in the warehouse bucket.
 

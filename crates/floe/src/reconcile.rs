@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::backfill::{
     BATCH, BackfillArgs, BackfillError, Disposition, Item, Queue, RegionPager, Scan, Sender,
     day_roots, disposition, list_prefixes, notification, prefix_is_account_folder,
-    trail_roots_under,
+    s3_access_folders, trail_roots_under,
 };
 use crate::handler::CHECK_TABLE;
 use crate::ledger::{Ledger, LedgerError};
@@ -173,6 +173,10 @@ async fn region_folders(
     let folder = source.folder();
     let own = format!("/{folder}/");
     let scan = &mut Scan::default();
+    if source == Source::S3Access {
+        // None yet is normal: the first file can take hours.
+        return Ok(s3_access_folders(s3, bucket, prefix, scan).await?);
+    }
     let mut trails = Vec::new();
     let mut is_trail_bucket = false;
     if let Some((_, below)) = prefix.split_once(&own) {

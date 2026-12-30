@@ -244,17 +244,20 @@ resource "aws_guardduty_publishing_destination" "this" {
 
 # ---------------------------------------------------------------- who writes to the bucket floe creates
 
-# Flow logs that floe makes, and the load balancers and web ACLs of this account, which are yours: they only
-# need to be told the name of the bucket.
+# Flow logs that floe makes, and the load balancers, web ACLs, DNS query logs and buckets of this account,
+# which are yours: they only need to be told the name of the bucket.
 locals {
   log_writers = {
     vpcflow = { service = "delivery.logs.amazonaws.com", source = "logs:${var.region}:${local.account_id}:*" }
     # The logs of a CloudFront web ACL come from us-east-1.
     waf = { service = "delivery.logs.amazonaws.com", source = "logs:*:${local.account_id}:*" }
-    alb = { service = "logdelivery.elasticloadbalancing.amazonaws.com", source = "elasticloadbalancing:${var.region}:${local.account_id}:loadbalancer/*" }
+    dns = { service = "delivery.logs.amazonaws.com", source = "logs:${var.region}:${local.account_id}:*" }
+    # The ARN of a bucket has no account: that is another condition.
+    s3access = { service = "logging.s3.amazonaws.com", source = null }
+    alb      = { service = "logdelivery.elasticloadbalancing.amazonaws.com", source = "elasticloadbalancing:${var.region}:${local.account_id}:loadbalancer/*" }
   }
   log_writer = (
-    local.create_bucket && (local.create_flow_logs || contains(["alb", "waf"], var.log_source))
+    local.create_bucket && (local.create_flow_logs || contains(["alb", "waf", "dns", "s3access"], var.log_source))
     ? { (var.log_source) = local.log_writers[var.log_source] } : {}
   )
 }
@@ -265,7 +268,7 @@ data "aws_iam_policy_document" "writer_bucket" {
   dynamic "statement" {
     for_each = merge(
       { "s3:PutObject" = "${aws_s3_bucket.logs[0].arn}/AWSLogs/${local.account_id}/*" },
-      each.key == "alb" ? {} : { "s3:GetBucketAcl" = aws_s3_bucket.logs[0].arn },
+      contains(["alb", "s3access"], each.key) ? {} : { "s3:GetBucketAcl" = aws_s3_bucket.logs[0].arn },
     )
     content {
       actions   = [statement.key]
@@ -275,9 +278,9 @@ data "aws_iam_policy_document" "writer_bucket" {
         identifiers = [each.value.service]
       }
       condition {
-        test     = "ArnLike"
-        variable = "aws:SourceArn"
-        values   = ["arn:${local.partition}:${each.value.source}"]
+        test     = each.value.source == null ? "StringEquals" : "ArnLike"
+        variable = each.value.source == null ? "aws:SourceAccount" : "aws:SourceArn"
+        values   = [each.value.source == null ? local.account_id : "arn:${local.partition}:${each.value.source}"]
       }
     }
   }
